@@ -12,7 +12,7 @@
 
     <link rel="stylesheet" href="leaflet/leaflet.css" />
 
-    <link rel="stylesheet" href="styles.css?v=20261026-clean">
+    <link rel="stylesheet" href="styles.css?v=20261202-comments-fix">
 
     <script src="https://unpkg.com/lucide@latest"></script>
 </head>
@@ -24,7 +24,14 @@
 
             <div class="icon-rail">
                 <div class="rail-brand" title="Atlas Musical Geográfico" id="brand-logo">
-                    <i data-lucide="compass"></i>
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="9.5"></circle>
+                        <path d="M2.5 12h19"></path>
+                        <path d="M12 2.5a13.5 13.5 0 0 1 0 19"></path>
+                        <path d="M12 2.5a13.5 13.5 0 0 0 0 19"></path>
+                        <path d="M15.5 15V8.5l4-1v6.5" stroke="#fff" stroke-width="2.1"></path>
+                        <circle cx="14" cy="15.5" r="1.6" fill="#fff" stroke="none"></circle>
+                    </svg>
                 </div>
 
                 <div class="rail-items">
@@ -44,14 +51,43 @@
                         <i data-lucide="plus-circle"></i>
                         <span class="rail-tooltip">Contribuciones</span>
                     </button>
-                    <button class="rail-btn" data-tab="admin" id="tab-btn-admin">
+                    <button class="rail-btn hidden" data-tab="admin" id="tab-btn-admin">
                         <i data-lucide="shield-check"></i>
-                        <span class="rail-tooltip">Validador</span>
+                        <span class="rail-tooltip" id="admin-rail-tooltip">Moderación</span>
                         <span class="rail-badge hidden" id="pending-count-badge">0</span>
                     </button>
+                    <button class="rail-btn rail-owner-btn hidden" data-tab="owner" id="tab-btn-owner">
+                        <i data-lucide="crown"></i>
+                        <span class="rail-tooltip">Panel del Owner (Gobernanza)</span>
+                        <span class="rail-badge owner-rail-badge hidden" id="owner-reports-badge">0</span>
+                    </button>
+                    <button class="rail-btn" data-tab="discussion" id="tab-btn-discussion">
+                        <i data-lucide="message-square"></i>
+                        <span class="rail-tooltip">Comentarios y Discusión</span>
+                        <span class="rail-badge discussion-rail-badge hidden" id="discussion-count-badge">0</span>
+                    </button>
+
+                    <!-- Subsecciones de la canción seleccionada -->
+                    <div class="rail-song-subnav hidden" id="rail-song-subnav" aria-label="Herramientas de la canción seleccionada">
+                        <div class="rail-subnav-divider" title="Canción seleccionada"></div>
+                        <button class="rail-btn rail-sub-btn" data-tab="song" id="tab-btn-song">
+                            <i data-lucide="music"></i>
+                            <span class="rail-song-dot" aria-hidden="true"></span>
+                            <span class="rail-tooltip" id="song-rail-tooltip">Ficha de la canción</span>
+                        </button>
+                        <button class="rail-btn rail-sub-btn" data-tab="translate" id="tab-btn-translate">
+                            <i data-lucide="languages"></i>
+                            <span class="rail-tooltip" id="translate-rail-tooltip">Letra y Traductor</span>
+                        </button>
+                    </div>
                 </div>
 
                 <div class="rail-footer">
+                    <button class="rail-btn rail-auth-btn" id="btn-open-auth" title="Cuenta e inicio de sesión">
+                        <i data-lucide="user" id="rail-auth-icon"></i>
+                        <span class="rail-role-dot hidden" id="rail-role-dot"></span>
+                        <span class="rail-tooltip" id="rail-auth-tooltip">Iniciar sesión / Cuenta</span>
+                    </button>
                     <button class="rail-btn" id="btn-toggle-dock" title="Mover menú a la derecha">
                         <i data-lucide="arrow-left-right" id="toggle-dock-icon"></i>
                         <span class="rail-tooltip" id="dock-tooltip">Mover a la derecha</span>
@@ -78,7 +114,7 @@
                     <div class="search-wrapper">
                         <div class="search-bar">
                             <i data-lucide="search" class="search-icon"></i>
-                            <input type="text" id="song-search-input" placeholder="Buscar por canción, artista o terreno..." autocomplete="off">
+                            <input type="text" id="song-search-input" placeholder="Buscar por palabras clave (canción, artista, país, bioma)..." autocomplete="off">
                             <button id="search-clear-btn" class="search-clear-btn hidden" title="Limpiar">
                                 <i data-lucide="x"></i>
                             </button>
@@ -87,32 +123,57 @@
                         <div class="suggestions-dropdown hidden" id="search-suggestions"></div>
                     </div>
 
-                    <div class="filters-carousel-wrapper">
-                        <button class="carousel-nav-btn prev hidden" id="filters-scroll-left" title="Desplazar a la izquierda">
-                            <i data-lucide="chevron-left"></i>
-                        </button>
-                        <div class="quick-filters" id="quick-terrain-filters">
-                            <button class="filter-pill active" data-filter="all">Todos</button>
-                            <button class="filter-pill" data-filter="Altiplano">Altiplano / Puna</button>
-                            <button class="filter-pill" data-filter="Cordillera">Cordillera</button>
-                            <button class="filter-pill" data-filter="Selva">Selva Amazónica</button>
-                            <button class="filter-pill" data-filter="Desierto">Desierto</button>
-                            <button class="filter-pill" data-filter="Pampa">Pampa / Pastizal</button>
-                            <button class="filter-pill" data-filter="Costa">Costa / Caribe</button>
-                            <button class="filter-pill" data-filter="Valle">Valle / Secano</button>
-                            <button class="filter-pill" data-filter="Cuenca">Cuenca / Ríos</button>
+                    <!-- Filtros por categoría -->
+                    <div class="filter-dropdowns-wrapper" id="filter-dropdowns-wrapper">
+                        <div class="filter-dropdowns-bar" id="filter-dropdowns-bar" role="toolbar" aria-label="Filtros de búsqueda">
+                            <button type="button" class="filter-dropdown-trigger" data-filter-cat="genre" aria-expanded="false">
+                                <span class="filter-trigger-label">Género</span>
+                                <i data-lucide="chevron-down" class="filter-trigger-chevron"></i>
+                            </button>
+                            <button type="button" class="filter-dropdown-trigger" data-filter-cat="biome" aria-expanded="false">
+                                <span class="filter-trigger-label">Bioma</span>
+                                <i data-lucide="chevron-down" class="filter-trigger-chevron"></i>
+                            </button>
+                            <button type="button" class="filter-dropdown-trigger" data-filter-cat="subgenre" aria-expanded="false">
+                                <span class="filter-trigger-label">Subgénero</span>
+                                <i data-lucide="chevron-down" class="filter-trigger-chevron"></i>
+                            </button>
+                            <button type="button" class="filter-dropdown-trigger" data-filter-cat="year" aria-expanded="false">
+                                <span class="filter-trigger-label">Año</span>
+                                <i data-lucide="chevron-down" class="filter-trigger-chevron"></i>
+                            </button>
+                            <button type="button" class="filter-dropdown-trigger" data-filter-cat="country" aria-expanded="false">
+                                <span class="filter-trigger-label">País</span>
+                                <i data-lucide="chevron-down" class="filter-trigger-chevron"></i>
+                            </button>
+                            <button type="button" class="filter-dropdown-trigger" data-filter-cat="artist" aria-expanded="false">
+                                <span class="filter-trigger-label">Artista</span>
+                                <i data-lucide="chevron-down" class="filter-trigger-chevron"></i>
+                            </button>
+                            <button type="button" class="filter-dropdown-trigger" data-filter-cat="climate" aria-expanded="false">
+                                <span class="filter-trigger-label">Clima</span>
+                                <i data-lucide="chevron-down" class="filter-trigger-chevron"></i>
+                            </button>
+                            <button type="button" class="filter-dropdown-trigger" data-filter-cat="language" aria-expanded="false">
+                                <span class="filter-trigger-label">Idioma</span>
+                                <i data-lucide="chevron-down" class="filter-trigger-chevron"></i>
+                            </button>
                         </div>
-                        <button class="carousel-nav-btn next" id="filters-scroll-right" title="Desplazar a la derecha">
-                            <i data-lucide="chevron-right"></i>
-                        </button>
+
+                        <div class="filter-dropdown-popover hidden" id="filter-dropdown-popover" role="dialog" aria-modal="false">
+                            <div class="filter-popover-header">
+                                <span class="filter-popover-title" id="filter-popover-title">Filtrar por</span>
+                                <button type="button" class="filter-popover-close" id="filter-popover-close" title="Cerrar menú">
+                                    <i data-lucide="x"></i>
+                                </button>
+                            </div>
+                            <div class="filter-popover-body" id="filter-popover-body"></div>
+                        </div>
+
+                        <div class="active-filter-chips-bar hidden" id="active-filter-chips-bar"></div>
                     </div>
 
-                    <div class="song-detail-container" id="song-detail-container">
-                        <div class="empty-state">
-                            <i data-lucide="music" class="empty-icon"></i>
-                            <p>Escribe arriba o selecciona una sugerencia para volar a su punto en el mapa y explorar sus coordenadas, terreno y contexto.</p>
-                        </div>
-                    </div>
+                    <div class="search-results-strip" id="search-results-strip"></div>
 
                     <div class="menu-footer-report">
                         <button class="btn-report-issue" data-section="Búsqueda por canción">
@@ -136,7 +197,7 @@
                             </button>
                         </div>
                         <p class="map-hint">
-                            <i data-lucide="crosshair"></i> <em>Haz clic en cualquier punto del mapa para apuntar ahí.</em>
+                            <i data-lucide="map-pin"></i> <em>Haz clic en cualquier punto del mapa para apuntar ahí.</em>
                         </p>
                     </div>
 
@@ -153,7 +214,7 @@
 
                         <div class="mini-bars-container">
                             <div class="mini-bar mini-bar-lat">
-                                <span class="mini-bar-label"><i data-lucide="compass"></i> Latitud</span>
+                                <span class="mini-bar-label"><i data-lucide="map-pin"></i> Latitud</span>
                                 <span class="mini-bar-value" id="map-locality-lat">-15.0000°</span>
                                 <div class="mini-bar-track">
                                     <div class="mini-bar-fill" id="map-locality-lat-fill" style="width: 50%;"></div>
@@ -182,8 +243,8 @@
                         <i data-lucide="mountain-snow"></i> Ver Relieve Topográfico
                     </button>
 
-                    <button class="btn-outline" id="btn-reset-map-view">
-                        <i data-lucide="rotate-ccw"></i> Restablecer vista de América Latina
+                    <button class="btn-outline hidden" id="btn-reset-map-view" title="Alejar el mapa a vista global">
+                        <i data-lucide="zoom-out"></i> Alejar mapa (Vista Global)
                     </button>
 
                     <div class="menu-footer-report">
@@ -209,10 +270,6 @@
                             <button class="map-type-btn" data-map-mode="biomes" id="map-mode-biomes">
                                 <i data-lucide="trees"></i>
                                 <span>Mapa de Biomas</span>
-                            </button>
-                            <button class="map-type-btn" data-map-mode="dark" id="map-mode-dark">
-                                <i data-lucide="moon"></i>
-                                <span>Modo Nocturno</span>
                             </button>
                             <button class="map-type-btn" data-map-mode="hybrid" id="map-mode-hybrid">
                                 <i data-lucide="satellite"></i>
@@ -251,8 +308,11 @@
                     </div>
 
                     <div class="terrain-presets-header">
-                        <h4>Biomas y Relieves de América Latina</h4>
-                        <span class="badge approved" id="biomes-presets-count">9 ecorregiones</span>
+                        <div class="terrain-presets-title-group">
+                            <h4>Relieves y Biomas Destacados</h4>
+                            <span class="terrain-presets-unit-note">(medidas en metros sobre el nivel del mar, m.s.n.m.)</span>
+                        </div>
+                        <span class="badge approved" id="biomes-presets-count">14 biomas globales</span>
                     </div>
 
                     <div class="terrain-presets-list" id="terrain-presets-list">
@@ -272,9 +332,24 @@
                         <p class="panel-subtitle">Aporta al atlas registrando el vínculo geográfico, bioma y cultural de una canción.</p>
                     </div>
 
+                    <!-- Aviso para usuarios sin sesión -->
+                    <div class="auth-gate-card hidden" id="submit-auth-gate">
+                        <div class="auth-gate-icon"><i data-lucide="lock"></i></div>
+                        <h3>Inicia sesión para contribuir</h3>
+                        <p>Los visitantes pueden explorar libremente el mapa, buscar y traducir letras. Para proponer nuevas canciones al Atlas Musical necesitas una cuenta gratuita.</p>
+                        <div class="auth-gate-actions">
+                            <button type="button" class="btn-primary" onclick="openAuthModal('login')">
+                                <i data-lucide="log-in"></i> Iniciar Sesión
+                            </button>
+                            <button type="button" class="btn-modal-secondary" onclick="openAuthModal('register')">
+                                <i data-lucide="user-plus"></i> Crear Cuenta
+                            </button>
+                        </div>
+                    </div>
+
                     <form id="song-form" class="panel-form">
                         <div class="form-group">
-                            <label for="yt-link">Enlace de YouTube (RS-02) *</label>
+                            <label for="yt-link">Enlace de YouTube *</label>
                             <input type="url" id="yt-link" placeholder="https://www.youtube.com/watch?v=..." required>
                         </div>
                         <div class="form-group">
@@ -290,9 +365,9 @@
                             <input type="text" id="song-locality" placeholder="Ej: Valles Calchaquíes / Salta, Argentina" required>
                         </div>
 
-                        <!-- Selector de Geometría MoSCoW Grupo 2: Punto, Línea o Área -->
+                        <!-- Tipo de geometría: punto, línea o área -->
                         <div class="form-group">
-                            <label>Delimitación Territorial (Grupo 2 MoSCoW) *</label>
+                            <label>Delimitación Territorial *</label>
                             <div class="geom-type-selector">
                                 <button type="button" class="geom-btn active" data-geom="point">
                                     <i data-lucide="map-pin"></i> Punto
@@ -328,25 +403,29 @@
                         </div>
 
                         <div class="form-tip">
-                            <i data-lucide="crosshair"></i>
+                            <i data-lucide="map-pin"></i>
                             <span>Haz clic sobre el mapa para capturar las coordenadas de forma interactiva.</span>
                         </div>
 
                         <div class="form-group">
-                            <label for="song-biome">Bioma / Ecorregión Principal *</label>
+                            <label for="song-biome">Bioma Global Principal (WWF) *</label>
                             <select id="song-biome" required>
                                 <option value="">Selecciona el bioma...</option>
-                                <option value="Puna y Altiplano Andino">Puna y Altiplano Andino</option>
-                                <option value="Selva Amazónica (Pluvisilva Tropical)">Selva Amazónica (Pluvisilva Tropical)</option>
-                                <option value="Desierto de Atacama y Costa Árida">Desierto de Atacama y Costa Árida</option>
-                                <option value="Pampa Húmeda y Pastizales del Plata">Pampa Húmeda y Pastizales del Plata</option>
-                                <option value="Bosque Templado Lluvioso y Canales Australes">Bosque Templado Lluvioso y Canales</option>
-                                <option value="Estepa Patagónica y Mesetas Frías">Estepa Patagónica y Mesetas Frías</option>
-                                <option value="Llanos del Orinoco (Sabana Inundable)">Llanos del Orinoco (Sabana Inundable)</option>
-                                <option value="Caribe, Depresión Momposina y Manglares">Caribe, Depresión Momposina y Manglares</option>
-                                <option value="Gran Chaco y Espinal Seco">Gran Chaco y Espinal Seco</option>
-                                <option value="Valle Central y Secano">Valle Central y Secano</option>
-                                <option value="Otro">Otro Bioma</option>
+                                <option value="Selvas y Bosques Húmedos Tropicales">Selvas y Bosques Húmedos Tropicales</option>
+                                <option value="Bosques Secos Tropicales y Subtropicales">Bosques Secos Tropicales y Subtropicales</option>
+                                <option value="Bosques Tropicales de Coníferas">Bosques Tropicales de Coníferas</option>
+                                <option value="Bosques Templados Caducifolios y Mixtos">Bosques Templados Caducifolios y Mixtos</option>
+                                <option value="Bosques Templados de Coníferas">Bosques Templados de Coníferas</option>
+                                <option value="Bosques Boreales y Taiga">Bosques Boreales y Taiga</option>
+                                <option value="Sabanas y Pastizales Tropicales">Sabanas y Pastizales Tropicales</option>
+                                <option value="Praderas, Pampas y Estepas Templadas">Praderas, Pampas y Estepas Templadas</option>
+                                <option value="Humedales, Esteros y Pastizales Inundables">Humedales, Esteros y Pastizales Inundables</option>
+                                <option value="Praderas, Páramos y Altiplanos de Montaña">Praderas, Páramos y Altiplanos de Montaña</option>
+                                <option value="Tundra Ártica y Subantártica">Tundra Ártica y Subantártica</option>
+                                <option value="Bosques y Matorrales Mediterráneos">Bosques y Matorrales Mediterráneos</option>
+                                <option value="Desiertos y Matorrales Xéricos">Desiertos y Matorrales Xéricos</option>
+                                <option value="Manglares y Litorales Estuarinos">Manglares y Litorales Estuarinos</option>
+                                <option value="Hielo Polar, Glaciares y Alta Roca">Hielo Polar, Glaciares y Alta Roca</option>
                             </select>
                         </div>
 
@@ -367,6 +446,82 @@
                             </datalist>
                         </div>
 
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label for="song-genre">Género Musical</label>
+                                <select id="song-genre">
+                                    <option value="">Selecciona el género...</option>
+                                    <option value="Rock">Rock</option>
+                                    <option value="Pop">Pop</option>
+                                    <option value="Folclore y Tradicional">Folclore y Tradicional</option>
+                                    <option value="Cantautor / Nueva Canción">Cantautor / Nueva Canción</option>
+                                    <option value="Tropical / Cumbia">Tropical / Cumbia</option>
+                                    <option value="Jazz y Blues">Jazz y Blues</option>
+                                    <option value="Hip-Hop y Urbano">Hip-Hop y Urbano</option>
+                                    <option value="Electrónica">Electrónica</option>
+                                    <option value="Clásica y Académica">Clásica y Académica</option>
+                                    <option value="Reggae y Ska">Reggae y Ska</option>
+                                    <option value="Metal y Punk">Metal y Punk</option>
+                                    <option value="Fusión / Música del Mundo">Fusión / Música del Mundo</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label for="song-subgenre">Subgénero</label>
+                                <input type="text" id="song-subgenre" placeholder="Ej: Rock Latino, Zamba, Vals, Chamamé...">
+                            </div>
+                        </div>
+
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label for="song-country">País</label>
+                                <input type="text" id="song-country" placeholder="Ej: Chile, Perú, Argentina...">
+                            </div>
+                            <div class="form-group">
+                                <label for="song-climate">Clima</label>
+                                <select id="song-climate">
+                                    <option value="">Selecciona el clima...</option>
+                                    <option value="Tropical Húmedo">Tropical Húmedo</option>
+                                    <option value="Tropical Seco / Insular">Tropical Seco / Insular</option>
+                                    <option value="Subtropical Húmedo">Subtropical Húmedo</option>
+                                    <option value="Desértico / Árido">Desértico / Árido</option>
+                                    <option value="Semiárido / Estepario">Semiárido / Estepario</option>
+                                    <option value="Mediterráneo">Mediterráneo</option>
+                                    <option value="Templado / Oceánico">Templado / Oceánico</option>
+                                    <option value="Frío de Alta Montaña">Frío de Alta Montaña</option>
+                                    <option value="Polar / Subártico">Polar / Subártico</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label for="song-language">Idioma de la Canción</label>
+                                <select id="song-language">
+                                    <option value="">Selecciona el idioma...</option>
+                                    <option value="Español">Español</option>
+                                    <option value="Inglés">Inglés</option>
+                                    <option value="Portugués">Portugués</option>
+                                    <option value="Francés">Francés</option>
+                                    <option value="Italiano">Italiano</option>
+                                    <option value="Alemán">Alemán</option>
+                                    <option value="Quechua">Quechua</option>
+                                    <option value="Guaraní">Guaraní</option>
+                                    <option value="Aimara">Aimara</option>
+                                    <option value="Mapudungun">Mapudungun</option>
+                                    <option value="Japonés">Japonés</option>
+                                    <option value="Coreano">Coreano</option>
+                                    <option value="Árabe">Árabe</option>
+                                    <option value="Chino">Chino</option>
+                                    <option value="Ruso">Ruso</option>
+                                    <option value="Instrumental / Sin letra">Instrumental / Sin letra</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label for="song-year">Año de Lanzamiento</label>
+                                <input type="number" id="song-year" placeholder="Ej: 1981" min="1800" max="2030">
+                            </div>
+                        </div>
+
                         <div class="form-group">
                             <label for="song-tags">Etiquetas Relacionadas (Físicas y Humanas) *</label>
                             <input type="text" id="song-tags" placeholder="Ej: Quebrada, Valles, Gaucho, Zamba, Acústica de Valle" required>
@@ -374,13 +529,18 @@
                         </div>
 
                         <div class="form-group">
-                            <label for="song-context">Contexto Geográfico / Cultural (RS-02) *</label>
+                            <label for="song-context">Contexto Geográfico / Cultural *</label>
                             <textarea id="song-context" rows="3" placeholder="¿Cómo se relaciona esta canción con el relieve, clima, fenómenos geográficos o identidad cultural?" required></textarea>
                         </div>
 
                         <div class="form-group">
-                            <label for="song-pedagogical">Utilidad Pedagógica (RS-02) *</label>
+                            <label for="song-pedagogical">Utilidad Pedagógica *</label>
                             <textarea id="song-pedagogical" rows="2" placeholder="¿Cómo puede un docente o alumno utilizar este recurso para enseñar geografía física o humana?" required></textarea>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="song-lyrics">Letra de la Canción (Opcional)</label>
+                            <textarea id="song-lyrics" rows="3" placeholder="Pega aquí la letra o estrofas representativas (podrá traducirse automáticamente)..."></textarea>
                         </div>
 
                         <button type="submit" class="btn-primary" id="btn-submit-song">
@@ -398,31 +558,223 @@
 
                 <div class="panel-section" id="section-admin">
                     <div class="panel-header">
-                        <h2>Módulo de Moderación (RS-03)</h2>
-                        <p class="panel-subtitle">Valida y modera propuestas musicales antes de su publicación oficial</p>
+                        <h2 id="admin-panel-title">Moderación y Gestión</h2>
+                        <p class="panel-subtitle" id="admin-panel-subtitle">Valida, edita u oculta contribuciones, revisa reportes y gestiona permisos</p>
                     </div>
 
-                    <div class="admin-filter-bar">
-                        <button class="admin-tab-btn active" data-status="pending">
-                            Pendientes <span class="badge warning" id="admin-count-pending">0</span>
+                    <div class="admin-section-tabs" id="admin-section-tabs">
+                        <button type="button" class="admin-section-tab active" data-admin-view="songs">
+                            <i data-lucide="music"></i> Contribuciones
                         </button>
-                        <button class="admin-tab-btn" data-status="approved">
-                            Aprobadas <span class="badge approved" id="admin-count-approved">0</span>
+                        <button type="button" class="admin-section-tab" data-admin-view="reports">
+                            <i data-lucide="flag"></i> Reportes <span class="badge warning hidden" id="admin-open-reports-badge">0</span>
                         </button>
-                        <button class="admin-tab-btn" data-status="rejected">
-                            Rechazadas <span class="badge danger" id="admin-count-rejected">0</span>
+                        <button type="button" class="admin-section-tab" data-admin-view="users">
+                            <i data-lucide="users"></i> Usuarios
                         </button>
-                        <button class="admin-tab-btn" data-status="all">
-                            Todas
+                        <button type="button" class="admin-section-tab" onclick="openGlobalAuditModal()">
+                            <i data-lucide="history"></i> Auditoría
                         </button>
                     </div>
 
-                    <div class="admin-panel-list" id="admin-cards-list">
+                    <!-- Moderación de contribuciones -->
+                    <div id="admin-view-songs">
+                        <div class="admin-filter-bar">
+                            <button class="admin-tab-btn active" data-status="pending">
+                                Pendientes <span class="badge warning" id="admin-count-pending">0</span>
+                            </button>
+                            <button class="admin-tab-btn" data-status="approved">
+                                Publicadas <span class="badge approved" id="admin-count-approved">0</span>
+                            </button>
+                            <button class="admin-tab-btn" data-status="hidden">
+                                En Revisión <span class="badge hidden-status-badge" id="admin-count-hidden">0</span>
+                            </button>
+                            <button class="admin-tab-btn" data-status="rejected">
+                                Rechazadas <span class="badge danger" id="admin-count-rejected">0</span>
+                            </button>
+                            <button class="admin-tab-btn" data-status="deleted">
+                                Eliminadas <span class="badge danger" id="admin-count-deleted">0</span>
+                            </button>
+                            <button class="admin-tab-btn" data-status="all">
+                                Todas
+                            </button>
+                        </div>
 
+                        <div class="admin-panel-list" id="admin-cards-list"></div>
+                    </div>
+
+                    <!-- Reportes de usuarios -->
+                    <div id="admin-view-reports" class="hidden">
+                        <div class="admin-panel-list" id="admin-reports-list"></div>
+                    </div>
+
+                    <!-- Gestión de usuarios -->
+                    <div id="admin-view-users" class="hidden">
+                        <div class="admin-hierarchy-note" id="admin-hierarchy-note"></div>
+                        <div class="directory-search-bar">
+                            <div class="search-bar">
+                                <i data-lucide="search" class="search-icon"></i>
+                                <input type="text" id="admin-user-search" placeholder="Buscar usuario por nombre o @usuario..." autocomplete="off">
+                            </div>
+                            <select id="admin-user-category-filter" class="directory-filter-select" title="Filtrar por categoría de usuario">
+                                <option value="">Todas las categorías</option>
+                                <option value="Docente">Docente</option>
+                                <option value="Estudiante">Estudiante</option>
+                                <option value="Investigador">Investigador</option>
+                                <option value="Público General">Público General</option>
+                            </select>
+                        </div>
+                        <div class="admin-panel-list" id="admin-users-list"></div>
                     </div>
 
                     <div class="menu-footer-report">
-                        <button class="btn-report-issue" data-section="Validador">
+                        <button class="btn-report-issue" data-section="Moderación">
+                            <i data-lucide="alert-circle"></i> Reportar un problema
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Panel del propietario -->
+                <div class="panel-section" id="section-owner">
+                    <div class="panel-header">
+                        <h2>Panel del Owner</h2>
+                        <p class="panel-subtitle">Verificación de cuentas, auditoría de moderadores y quejas confidenciales</p>
+                    </div>
+
+                    <div class="admin-section-tabs owner-section-tabs" id="owner-section-tabs">
+                        <button type="button" class="admin-section-tab active" data-owner-view="moderators">
+                            <i data-lucide="shield"></i> Moderadores
+                        </button>
+                        <button type="button" class="admin-section-tab" data-owner-view="users">
+                            <i data-lucide="users"></i> Usuarios
+                        </button>
+                        <button type="button" class="admin-section-tab" data-owner-view="mod-reports">
+                            <i data-lucide="alert-triangle"></i> Quejas <span class="badge danger hidden" id="owner-open-mod-reports-badge">0</span>
+                        </button>
+                        <button type="button" class="admin-section-tab" onclick="openGlobalAuditModal()">
+                            <i data-lucide="history"></i> Log Global
+                        </button>
+                    </div>
+
+                    <!-- Gestión de moderadores -->
+                    <div id="owner-view-moderators">
+                        <div class="directory-search-bar">
+                            <div class="search-bar">
+                                <i data-lucide="search" class="search-icon"></i>
+                                <input type="text" id="owner-mod-search" placeholder="Buscar moderador por nombre o @usuario..." autocomplete="off">
+                            </div>
+                            <select id="owner-mod-status-filter" class="directory-filter-select" title="Filtrar estado de moderadores">
+                                <option value="">Todos los moderadores</option>
+                                <option value="verified">Solo verificados</option>
+                                <option value="unverified">Sin verificar</option>
+                                <option value="banned">Suspendidos</option>
+                            </select>
+                        </div>
+                        <div class="admin-panel-list" id="owner-mods-list"></div>
+                    </div>
+
+                    <!-- Gestión y verificación de usuarios -->
+                    <div id="owner-view-users" class="hidden">
+                        <div class="directory-search-bar">
+                            <div class="search-bar">
+                                <i data-lucide="search" class="search-icon"></i>
+                                <input type="text" id="owner-user-search" placeholder="Buscar usuario por nombre o @usuario..." autocomplete="off">
+                            </div>
+                            <select id="owner-user-category-filter" class="directory-filter-select" title="Filtrar por categoría de usuario">
+                                <option value="">Todas las categorías</option>
+                                <option value="Docente">Docente</option>
+                                <option value="Estudiante">Estudiante</option>
+                                <option value="Investigador">Investigador</option>
+                                <option value="Público General">Público General</option>
+                            </select>
+                        </div>
+                        <div class="admin-panel-list" id="owner-users-list"></div>
+                    </div>
+
+                    <!-- Quejas confidenciales sobre moderación -->
+                    <div id="owner-view-mod-reports" class="hidden">
+                        <div class="admin-hierarchy-note owner-confidential-note">
+                            <i data-lucide="lock"></i>
+                            <span><strong>Bandeja confidencial del Owner:</strong> Solo tú puedes ver y resolver reportes dirigidos contra moderadores o apelaciones por sanciones inadecuadas.</span>
+                        </div>
+                        <div class="admin-panel-list" id="owner-mod-reports-list"></div>
+                    </div>
+                </div>
+
+                <!-- Sección de comentarios y discusión -->
+                <div class="panel-section" id="section-discussion">
+                    <div class="panel-header">
+                        <h2>Comentarios y Discusión</h2>
+                        <p class="panel-subtitle">Espacio colaborativo para aportes pedagógicos, geográficos y culturales</p>
+                    </div>
+
+                    <div class="discussion-search-wrapper">
+                        <div class="search-bar">
+                            <i data-lucide="search" class="search-icon"></i>
+                            <input type="text" id="discussion-search-input" placeholder="Buscar canción, artista o país para discutir..." autocomplete="off">
+                            <button type="button" id="discussion-search-clear" class="search-clear-btn hidden" title="Limpiar búsqueda">
+                                <i data-lucide="x"></i>
+                            </button>
+                        </div>
+                        <div class="discussion-search-results hidden" id="discussion-search-results"></div>
+                    </div>
+
+                    <div id="discussion-panel-content">
+                        <div class="empty-state">
+                            <i data-lucide="message-square" class="empty-icon"></i>
+                            <p>Selecciona una canción para explorar y participar en su espacio de discusión.</p>
+                        </div>
+                    </div>
+
+                    <div class="menu-footer-report">
+                        <button class="btn-report-issue" data-section="Comentarios y Discusión">
+                            <i data-lucide="alert-triangle"></i> Reportar problema o conducta
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Ficha de la canción seleccionada -->
+                <div class="panel-section" id="section-song">
+                    <div class="panel-header panel-header-with-action">
+                        <div>
+                            <h2>Ficha de Canción</h2>
+                            <p class="panel-subtitle">Contexto geográfico, video, etiquetas y controles del mapa</p>
+                        </div>
+                        <button type="button" class="btn-back-to-song" onclick="switchTab('search')" title="Volver al buscador de canciones">
+                            <i data-lucide="search"></i> Buscador
+                        </button>
+                    </div>
+
+                    <div class="song-detail-container" id="song-detail-container">
+                        <div class="empty-state">
+                            <i data-lucide="music" class="empty-icon"></i>
+                            <p>Selecciona una canción desde el buscador o directamente en el mapa para abrir su ficha completa.</p>
+                        </div>
+                    </div>
+
+                    <div class="menu-footer-report">
+                        <button class="btn-report-issue" data-section="Ficha de Canción">
+                            <i data-lucide="alert-circle"></i> Reportar un problema
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Letra y traductor -->
+                <div class="panel-section" id="section-translate">
+                    <div class="panel-header">
+                        <h2>Letra y Traductor</h2>
+                        <p class="panel-subtitle">Consulta la letra y tradúcela automáticamente desde su idioma original</p>
+                    </div>
+
+                    <div id="translate-panel-content">
+                        <div class="empty-state">
+                            <i data-lucide="languages" class="empty-icon"></i>
+                            <p>Selecciona una canción en el mapa o en el buscador para abrir su letra y traductor.</p>
+                        </div>
+                    </div>
+
+                    <div class="menu-footer-report">
+                        <button class="btn-report-issue" data-section="Letra y Traductor">
                             <i data-lucide="alert-circle"></i> Reportar un problema
                         </button>
                     </div>
@@ -445,14 +797,27 @@
         <main class="main-map-area">
             <div id="map-container"></div>
 
+            <!-- Controles flotantes del mapa -->
             <div class="map-floating-controls">
+                <button class="floating-map-btn floating-auth-btn" id="floating-btn-auth" title="Cuenta y permisos de usuario">
+                    <i data-lucide="user"></i>
+                    <span class="floating-btn-label" id="floating-auth-text">Iniciar sesión</span>
+                </button>
                 <button class="floating-map-btn" id="floating-btn-biomes" title="Alternar Capa Temática de Biomas">
                     <i data-lucide="trees"></i>
-                    <span id="floating-biomes-text">Capa de Biomas</span>
+                    <span class="floating-btn-label" id="floating-biomes-text">Capa de Biomas</span>
                 </button>
                 <button class="floating-map-btn active" id="floating-btn-topo" title="Alternar Vista Topográfica de Relieve">
                     <i data-lucide="mountain-snow"></i>
-                    <span id="floating-topo-text">Vista Topográfica</span>
+                    <span class="floating-btn-label" id="floating-topo-text">Vista Topográfica</span>
+                </button>
+            </div>
+
+            <!-- Botón de ayuda -->
+            <div class="map-corner-help">
+                <button class="floating-map-btn floating-help-btn" id="floating-btn-help" title="Abrir guía de ayuda">
+                    <i data-lucide="help-circle"></i>
+                    <span class="floating-btn-label">Ayuda y guía</span>
                 </button>
             </div>
 
@@ -461,66 +826,112 @@
                 <span id="map-topo-badge-text">Relieve Topográfico Activo</span>
             </div>
 
-            <!-- Leyenda flotante de Biomas (Grupo 1) -->
-            <div class="biomes-floating-legend hidden" id="biomes-legend">
-                <div class="biomes-legend-header">
-                    <div class="legend-title">
-                        <i data-lucide="layers"></i>
-                        <span>Biomas y Acústica</span>
-                    </div>
-                    <button id="btn-close-biomes-legend" class="btn-legend-close">&times;</button>
+            <!-- Leyenda flotante de biomas globales -->
+            <div class="biomes-floating-legend is-minimized anchor-right hidden" id="biomes-legend">
+                <!-- Vista minimizada en burbuja -->
+                <div class="biomes-legend-bubble" id="biomes-legend-bubble" role="button" tabindex="0" title="Haz clic para abrir la leyenda de Biomas (WWF) o arrastra para moverla">
+                    <i data-lucide="layers"></i>
+                    <span class="biomes-bubble-label">Biomas (WWF)</span>
+                    <span class="biomes-bubble-count hidden" id="biomes-bubble-count">0</span>
                 </div>
-                <div class="biomes-legend-list" id="biomes-legend-list">
-                    <!-- Rellenado dinámicamente -->
+
+                <!-- Vista expandida de la leyenda -->
+                <div class="biomes-legend-expanded" id="biomes-legend-expanded">
+                    <div class="biomes-legend-header" id="biomes-legend-drag-handle" title="Arrastra para mover la leyenda (usa el pin para fijarla)">
+                        <div class="legend-title">
+                            <i data-lucide="grip-vertical" class="legend-grip-icon"></i>
+                            <i data-lucide="layers"></i>
+                            <span>Biomas Globales (WWF)</span>
+                        </div>
+                        <div class="legend-header-actions">
+                            <button type="button" id="btn-reset-biome-highlight" class="btn-legend-reset hidden" title="Mostrar todos los biomas">Todos</button>
+                            <button type="button" id="btn-pin-biomes-legend" class="btn-legend-pin" title="Fijar posición de la leyenda (actualmente móvil)">
+                                <i data-lucide="pin"></i>
+                            </button>
+                            <button type="button" id="btn-close-biomes-legend" class="btn-legend-close" title="Minimizar a burbuja móvil">
+                                <i data-lucide="minus"></i>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="biomes-legend-list" id="biomes-legend-list">
+                        <!-- Rellenado dinámicamente -->
+                    </div>
+                    <div class="biomes-legend-source">RESOLVE Ecoregions 2017 &bull; 821 ecorregiones</div>
+                    <div class="biomes-legend-resizer" id="biomes-legend-resizer" title="Arrastra para ampliar o achicar la leyenda" aria-label="Redimensionar leyenda">
+                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                            <line x1="6" y1="14" x2="14" y2="6"></line>
+                            <line x1="10.5" y1="14" x2="14" y2="10.5"></line>
+                        </svg>
+                    </div>
                 </div>
             </div>
         </main>
     </div>
 
+    <!-- Modal de reportes -->
     <div class="modal-overlay hidden" id="report-modal">
-        <div class="modal-card">
+        <div class="modal-card unified-report-modal-card">
             <div class="modal-header">
                 <div class="modal-title-group">
-                    <i data-lucide="alert-triangle" class="modal-icon-alert"></i>
+                    <i data-lucide="alert-triangle" class="modal-icon-danger"></i>
                     <div>
-                        <h3>Reportar un Problema</h3>
-                        <p>Ayúdanos a corregir inconsistencias o fallas en el Atlas Musical</p>
+                        <h3>Enviar un Reporte</h3>
+                        <p>Elige si es un problema técnico, conducta comunitaria o queja sobre moderación</p>
                     </div>
                 </div>
                 <button class="btn-modal-close" id="btn-close-report-modal" title="Cerrar">&times;</button>
             </div>
 
+            <div class="content-report-target-box hidden" id="report-context-box"></div>
+
+            <div class="report-kind-selector" id="report-kind-selector" role="tablist" aria-label="Categoría del reporte">
+                <button type="button" class="report-kind-pill active" data-report-kind="technical">
+                    <i data-lucide="wrench"></i> Problema técnico
+                </button>
+                <button type="button" class="report-kind-pill" data-report-kind="conduct">
+                    <i data-lucide="flag"></i> Conducta / Contenido
+                </button>
+                <button type="button" class="report-kind-pill kind-mod" data-report-kind="moderator">
+                    <i data-lucide="shield-alert"></i> Moderador / Sanción
+                </button>
+            </div>
+
+            <div class="content-report-confidential hidden" id="report-confidential-banner">
+                <i data-lucide="lock"></i>
+                <span>Este reporte se enviará de forma <strong>confidencial únicamente al Propietario (Owner)</strong>; los moderadores no podrán verlo ni cerrarlo.</span>
+            </div>
+
             <form id="report-form" class="modal-form">
-                <div class="form-group">
-                    <label for="report-section-origin">Sección donde se originó</label>
-                    <input type="text" id="report-section-origin" readonly style="opacity: 0.85;">
-                </div>
+                <input type="hidden" id="report-target-type" value="general">
+                <input type="hidden" id="report-target-id" value="">
+                <input type="hidden" id="report-target-label" value="">
+                <input type="hidden" id="report-reported-user-id" value="">
+                <input type="hidden" id="report-reported-user-role" value="">
+                <input type="hidden" id="report-section-origin" value="General">
 
                 <div class="form-group">
-                    <label for="report-issue-type">Tipo de problema *</label>
-                    <select id="report-issue-type" required>
-                        <option value="Ubicación o coordenadas inexactas">Ubicación o coordenadas inexactas</option>
-                        <option value="Enlace de YouTube no disponible / caído">Enlace de YouTube no disponible / caído</option>
-                        <option value="Contexto geográfico o cultural con error">Contexto geográfico o cultural con error</option>
-                        <option value="Error visual o técnico en el mapa">Error visual o técnico en el mapa</option>
-                        <option value="Sugerencia o propuesta">Sugerencia o propuesta</option>
-                        <option value="Otro motivo">Otro motivo</option>
-                    </select>
+                    <label for="report-issue-type">Motivo específico *</label>
+                    <select id="report-issue-type" required></select>
+                </div>
+
+                <div class="form-group hidden" id="report-target-person-group">
+                    <label for="report-reported-user-name" id="report-target-person-label">Usuario o moderador implicado (Opcional)</label>
+                    <input type="text" id="report-reported-user-name" placeholder="Ej: nombre o @usuario implicado">
                 </div>
 
                 <div class="form-group">
                     <label for="report-description">Descripción detallada *</label>
-                    <textarea id="report-description" rows="3" placeholder="Describe qué ocurrió, el título de la canción afectada o qué debería corregirse..." required></textarea>
+                    <textarea id="report-description" rows="3" placeholder="Explica brevemente qué ocurrió para revisarlo con rapidez..." required></textarea>
                 </div>
 
                 <div class="form-group">
-                    <label for="report-contact">Correo electrónico (Opcional)</label>
+                    <label for="report-contact">Correo electrónico de contacto (Opcional)</label>
                     <input type="email" id="report-contact" placeholder="tu@correo.com">
                 </div>
 
                 <div class="modal-actions">
                     <button type="button" class="btn-modal-secondary" id="btn-cancel-report">Cancelar</button>
-                    <button type="submit" class="btn-primary" style="margin: 0;">
+                    <button type="submit" class="btn-danger-solid" style="margin: 0;">
                         <i data-lucide="send"></i> Enviar Reporte
                     </button>
                 </div>
@@ -530,9 +941,399 @@
         </div>
     </div>
 
+    <!-- Modal de ayuda -->
+    <div class="modal-overlay hidden" id="help-modal">
+        <div class="modal-card help-modal-card">
+            <div class="modal-header">
+                <div class="modal-title-group">
+                    <i data-lucide="help-circle" class="modal-icon-help"></i>
+                    <div>
+                        <h3>Guía de Ayuda — Atlas Musical Geográfico</h3>
+                        <p>Cómo aprovechar los mapas, filtros inteligentes, biomas globales y letras</p>
+                    </div>
+                </div>
+                <button class="btn-modal-close" id="btn-close-help-modal" title="Cerrar">&times;</button>
+            </div>
+
+            <div class="help-modal-body">
+                <div class="help-item">
+                    <div class="help-item-icon"><i data-lucide="search"></i></div>
+                    <div>
+                        <h4>Búsqueda inclusiva por palabras clave y corrección ortográfica</h4>
+                        <p>Escribe una o varias palabras clave (ej. <em>"Perú Chile"</em>, <em>"Desierto Zamba"</em>) para incluir todas las canciones coincidentes ordenadas por relevancia. Si hay errores de tipeo (ej. <em>"Bioleta Para"</em>), ofrece opciones similares. Usa <strong>Filtros avanzados</strong> para filtrar por género, subgénero, artista, bioma, país, clima y rango de años.</p>
+                    </div>
+                </div>
+
+                <div class="help-item">
+                    <div class="help-item-icon"><i data-lucide="maximize-2"></i></div>
+                    <div>
+                        <h4>Vista Overview y Zoom en Canciones</h4>
+                        <p>Al elegir un bioma o etiqueta, el mapa se ajusta en <strong>Overview</strong> mostrando todas las canciones coincidentes y el área del bioma. Al seleccionar una canción hace <strong>zoom in</strong> a su ubicación; usa el botón <strong>Overview</strong> en la barra de resultados para volver a alejar el mapa.</p>
+                    </div>
+                </div>
+
+                <div class="help-item">
+                    <div class="help-item-icon"><i data-lucide="trees"></i></div>
+                    <div>
+                        <h4>Capa Global de Biomas (WWF) y Leyenda Móvil</h4>
+                        <p>Activa <strong>Capa de Biomas</strong> para explorar las 821 ecorregiones mundiales. Puedes <strong>arrastrar</strong> el recuadro de la leyenda desde su cabecera, <strong>fijarlo</strong> con el botón de Pin o <strong>ampliarlo/achicarlo</strong> desde las dos líneas de su esquina inferior derecha.</p>
+                    </div>
+                </div>
+
+                <div class="help-item">
+                    <div class="help-item-icon"><i data-lucide="languages"></i></div>
+                    <div>
+                        <h4>Letra de Canciones y Traductor Automático</h4>
+                        <p>Dentro de cada canción encontrarás su apartado de <strong>Letra</strong> enlazado automáticamente con la etiqueta de <strong>Idioma</strong> de la canción (no solo español: identifica inglés, portugués, francés, quechua, guaraní, japonés, etc. o usa detección automática) para traducirla a cualquier otro idioma.</p>
+                    </div>
+                </div>
+
+                <div class="help-item">
+                    <div class="help-item-icon"><i data-lucide="map-pin"></i></div>
+                    <div>
+                        <h4>Contribuciones, Moderación y Discusión</h4>
+                        <p>En <strong>Contribuciones</strong> puedes proponer canciones delimitándolas como <em>Punto</em>, <em>Línea/Río</em> o <em>Área/Polígono</em>. Las propuestas pasan por el panel <strong>Validador</strong> antes de publicarse y cada canción cuenta con un foro de discusión comunitaria.</p>
+                    </div>
+                </div>
+            </div>
+
+            <div class="modal-actions">
+                <button type="button" class="btn-primary" id="btn-help-understood" style="margin: 0;">
+                    <i data-lucide="check"></i> Entendido
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal de autenticación y perfil -->
+    <div class="modal-overlay hidden" id="auth-modal">
+        <div class="modal-card auth-modal-card">
+            <div class="modal-header">
+                <div class="modal-title-group">
+                    <i data-lucide="shield" class="modal-icon-help"></i>
+                    <div>
+                        <h3 id="auth-modal-title">Cuenta y Permisos</h3>
+                        <p id="auth-modal-subtitle">Accede para comentar, contribuir o gestionar el Atlas</p>
+                    </div>
+                </div>
+                <button class="btn-modal-close" id="btn-close-auth-modal" title="Cerrar">&times;</button>
+            </div>
+
+            <!-- Inicio de sesión y registro -->
+            <div id="auth-guest-view">
+                <div class="auth-mode-tabs">
+                    <button type="button" class="auth-mode-tab active" data-auth-mode="login">Iniciar Sesión</button>
+                    <button type="button" class="auth-mode-tab" data-auth-mode="register">Crear Cuenta</button>
+                </div>
+
+                <form id="auth-login-form" class="modal-form">
+                    <div class="form-group">
+                        <label for="login-username">Usuario *</label>
+                        <input type="text" id="login-username" placeholder="Ej: docente, moderador, owner" autocomplete="username" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="login-password">Contraseña *</label>
+                        <input type="password" id="login-password" placeholder="Tu contraseña" autocomplete="current-password" required>
+                    </div>
+                    <div id="auth-login-error" class="auth-feedback-error hidden"></div>
+                    <button type="submit" class="btn-primary" style="margin: 0.25rem 0 0;">
+                        <i data-lucide="log-in"></i> Entrar
+                    </button>
+                </form>
+
+                <form id="auth-register-form" class="modal-form hidden">
+                    <div class="form-group">
+                        <label for="reg-display-name">Nombre visible *</label>
+                        <input type="text" id="reg-display-name" placeholder="Ej: Dra. Elena Valdés" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="reg-username">Nombre de usuario *</label>
+                        <input type="text" id="reg-username" placeholder="Ej: elena.valdes" autocomplete="username" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="reg-profile-type">Perfil en la comunidad *</label>
+                        <select id="reg-profile-type" required>
+                            <option value="Docente">Docente</option>
+                            <option value="Estudiante">Estudiante</option>
+                            <option value="Investigador">Investigador</option>
+                            <option value="Público General">Público General</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="reg-password">Contraseña *</label>
+                        <input type="password" id="reg-password" placeholder="Mínimo 4 caracteres" autocomplete="new-password" required>
+                    </div>
+                    <div id="auth-register-error" class="auth-feedback-error hidden"></div>
+                    <button type="submit" class="btn-primary" style="margin: 0.25rem 0 0;">
+                        <i data-lucide="user-plus"></i> Crear Cuenta y Entrar
+                    </button>
+                </form>
+
+                <div class="auth-demo-box">
+                    <span class="auth-demo-title">Accesos rápidos de demostración (Jerarquía de Roles):</span>
+                    <div class="auth-demo-buttons">
+                        <button type="button" class="btn-demo-role role-owner" onclick="quickDemoLogin('owner', 'owner123')">
+                            <strong>Owner</strong><span>Propietario</span>
+                        </button>
+                        <button type="button" class="btn-demo-role role-mod" onclick="quickDemoLogin('moderador', 'mod123')">
+                            <strong>Moderador</strong><span>Curatorial</span>
+                        </button>
+                        <button type="button" class="btn-demo-role role-user" onclick="quickDemoLogin('docente', 'docente123')">
+                            <strong>Usuario</strong><span>Docente</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Perfil de usuario -->
+            <div id="auth-profile-view" class="hidden">
+                <div class="profile-summary-card" id="profile-summary-card"></div>
+
+                <div class="profile-permissions-box" id="profile-permissions-box"></div>
+
+                <div class="profile-my-songs-section">
+                    <div class="profile-section-header-row">
+                        <h4>Mis Contribuciones</h4>
+                        <button type="button" class="btn-back-to-song" id="btn-open-my-history" onclick="openMyActivityHistory()">
+                            <i data-lucide="history"></i> Ver mi historial completo
+                        </button>
+                    </div>
+                    <div id="profile-my-songs-list" class="profile-my-songs-list"></div>
+                </div>
+
+                <div class="modal-actions">
+                    <button type="button" class="btn-modal-secondary" id="btn-logout">
+                        <i data-lucide="log-out"></i> Cerrar Sesión
+                    </button>
+                    <button type="button" class="btn-primary" id="btn-close-profile-ok" style="margin: 0;">
+                        Listo
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal de edición de canción -->
+    <div class="modal-overlay hidden" id="edit-song-modal">
+        <div class="modal-card edit-song-modal-card">
+            <div class="modal-header">
+                <div class="modal-title-group">
+                    <i data-lucide="edit-3" class="modal-icon-help"></i>
+                    <div>
+                        <h3>Editar Contribución</h3>
+                        <p>Corrige metadatos, coordenadas, letra o contexto geográfico</p>
+                    </div>
+                </div>
+                <button class="btn-modal-close" id="btn-close-edit-modal" title="Cerrar">&times;</button>
+            </div>
+
+            <form id="edit-song-form" class="modal-form edit-song-form-scroll">
+                <input type="hidden" id="edit-song-id">
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="edit-song-title">Título *</label>
+                        <input type="text" id="edit-song-title" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="edit-song-artist">Artista *</label>
+                        <input type="text" id="edit-song-artist" required>
+                    </div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="edit-song-locality">Localidad / Región</label>
+                        <input type="text" id="edit-song-locality">
+                    </div>
+                    <div class="form-group">
+                        <label for="edit-song-yt">Enlace de YouTube *</label>
+                        <input type="url" id="edit-song-yt" required>
+                    </div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="edit-song-lat">Latitud</label>
+                        <input type="number" step="any" id="edit-song-lat">
+                    </div>
+                    <div class="form-group">
+                        <label for="edit-song-lng">Longitud</label>
+                        <input type="number" step="any" id="edit-song-lng">
+                    </div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="edit-song-genre">Género</label>
+                        <select id="edit-song-genre">
+                            <option value="">Sin especificar</option>
+                            <option value="Rock">Rock</option>
+                            <option value="Pop">Pop</option>
+                            <option value="Folclore y Tradicional">Folclore y Tradicional</option>
+                            <option value="Cantautor / Nueva Canción">Cantautor / Nueva Canción</option>
+                            <option value="Tropical / Cumbia">Tropical / Cumbia</option>
+                            <option value="Jazz y Blues">Jazz y Blues</option>
+                            <option value="Hip-Hop y Urbano">Hip-Hop y Urbano</option>
+                            <option value="Electrónica">Electrónica</option>
+                            <option value="Clásica y Académica">Clásica y Académica</option>
+                            <option value="Reggae y Ska">Reggae y Ska</option>
+                            <option value="Metal y Punk">Metal y Punk</option>
+                            <option value="Fusión / Música del Mundo">Fusión / Música del Mundo</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="edit-song-subgenre">Subgénero</label>
+                        <input type="text" id="edit-song-subgenre">
+                    </div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="edit-song-biome">Bioma Global (WWF)</label>
+                        <input type="text" id="edit-song-biome">
+                    </div>
+                    <div class="form-group">
+                        <label for="edit-song-terrain">Relieve / Terreno</label>
+                        <input type="text" id="edit-song-terrain">
+                    </div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="edit-song-country">País</label>
+                        <input type="text" id="edit-song-country">
+                    </div>
+                    <div class="form-group">
+                        <label for="edit-song-climate">Clima</label>
+                        <select id="edit-song-climate">
+                            <option value="">Sin especificar</option>
+                            <option value="Tropical Húmedo">Tropical Húmedo</option>
+                            <option value="Tropical Seco / Insular">Tropical Seco / Insular</option>
+                            <option value="Subtropical Húmedo">Subtropical Húmedo</option>
+                            <option value="Desértico / Árido">Desértico / Árido</option>
+                            <option value="Semiárido / Estepario">Semiárido / Estepario</option>
+                            <option value="Mediterráneo">Mediterráneo</option>
+                            <option value="Templado / Oceánico">Templado / Oceánico</option>
+                            <option value="Frío de Alta Montaña">Frío de Alta Montaña</option>
+                            <option value="Polar / Subártico">Polar / Subártico</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="edit-song-language">Idioma</label>
+                        <select id="edit-song-language">
+                            <option value="">Sin especificar</option>
+                            <option value="Español">Español</option>
+                            <option value="Inglés">Inglés</option>
+                            <option value="Portugués">Portugués</option>
+                            <option value="Francés">Francés</option>
+                            <option value="Italiano">Italiano</option>
+                            <option value="Alemán">Alemán</option>
+                            <option value="Quechua">Quechua</option>
+                            <option value="Guaraní">Guaraní</option>
+                            <option value="Aimara">Aimara</option>
+                            <option value="Mapudungun">Mapudungun</option>
+                            <option value="Japonés">Japonés</option>
+                            <option value="Coreano">Coreano</option>
+                            <option value="Árabe">Árabe</option>
+                            <option value="Chino">Chino</option>
+                            <option value="Ruso">Ruso</option>
+                            <option value="Instrumental / Sin letra">Instrumental / Sin letra</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="edit-song-year">Año</label>
+                        <input type="number" id="edit-song-year" min="1000" max="2030">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label for="edit-song-tags">Etiquetas (separadas por coma)</label>
+                    <input type="text" id="edit-song-tags">
+                </div>
+                <div class="form-group">
+                    <label for="edit-song-context">Contexto Territorial y Cultural *</label>
+                    <textarea id="edit-song-context" rows="3" required></textarea>
+                </div>
+                <div class="form-group">
+                    <label for="edit-song-pedagogical">Utilidad Pedagógica</label>
+                    <textarea id="edit-song-pedagogical" rows="2"></textarea>
+                </div>
+                <div class="form-group">
+                    <label for="edit-song-lyrics">Letra</label>
+                    <textarea id="edit-song-lyrics" rows="4"></textarea>
+                </div>
+                <div id="edit-song-feedback" class="auth-feedback-error hidden"></div>
+                <div class="modal-actions">
+                    <button type="button" class="btn-modal-secondary" id="btn-cancel-edit-song">Cancelar</button>
+                    <button type="submit" class="btn-primary" style="margin: 0;">
+                        <i data-lucide="save"></i> Guardar Cambios
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Modal de confirmación -->
+    <div class="modal-overlay hidden" id="confirm-action-modal" style="z-index: 2500;">
+        <div class="modal-card confirm-modal-card">
+            <div class="modal-header">
+                <div class="modal-title-group">
+                    <i data-lucide="alert-triangle" class="modal-icon-danger" id="confirm-modal-icon"></i>
+                    <div>
+                        <h3 id="confirm-modal-title">Confirmar acción</h3>
+                        <p id="confirm-modal-subtitle">Esta acción quedará registrada en el historial de auditoría</p>
+                    </div>
+                </div>
+                <button class="btn-modal-close" id="btn-close-confirm-modal" title="Cancelar">&times;</button>
+            </div>
+            <p class="confirm-modal-message" id="confirm-modal-message"></p>
+            <div class="form-group hidden" id="confirm-reason-group" style="margin-top: 0.7rem;">
+                <label for="confirm-reason-input" id="confirm-reason-label">Motivo (opcional)</label>
+                <input type="text" id="confirm-reason-input" placeholder="Indica el motivo para el registro de auditoría...">
+            </div>
+            <div class="modal-actions" style="margin-top: 1rem;">
+                <button type="button" class="btn-modal-secondary" id="btn-cancel-confirm-modal">Cancelar</button>
+                <button type="button" class="btn-danger-solid" id="btn-accept-confirm-modal">Confirmar</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal de historial y auditoría -->
+    <div class="modal-overlay hidden" id="activity-history-modal" style="z-index: 2400;">
+        <div class="modal-card history-modal-card">
+            <div class="modal-header">
+                <div class="modal-title-group">
+                    <i data-lucide="history" class="modal-icon-help"></i>
+                    <div>
+                        <h3 id="history-modal-title">Historial de Actividad</h3>
+                        <p id="history-modal-subtitle">Registro cronológico completo con fecha, hora y cambios reversibles</p>
+                    </div>
+                </div>
+                <button class="btn-modal-close" id="btn-close-history-modal" title="Cerrar">&times;</button>
+            </div>
+
+            <div class="history-controls-bar">
+                <div class="search-bar">
+                    <i data-lucide="search" class="search-icon"></i>
+                    <input type="text" id="history-search-input" placeholder="Buscar en el historial (texto, canción, motivo)..." autocomplete="off">
+                </div>
+                <div class="history-category-filters" id="history-category-filters">
+                    <button type="button" class="history-cat-pill active" data-hist-cat="all">Todo</button>
+                    <button type="button" class="history-cat-pill cat-comment" data-hist-cat="comment">Comentarios</button>
+                    <button type="button" class="history-cat-pill cat-edited" data-hist-cat="edited">Editados</button>
+                    <button type="button" class="history-cat-pill cat-deleted" data-hist-cat="deleted">Borrados</button>
+                    <button type="button" class="history-cat-pill cat-contribution" data-hist-cat="contribution">Contribuciones</button>
+                    <button type="button" class="history-cat-pill cat-moderation" data-hist-cat="moderation">Moderación</button>
+                    <button type="button" class="history-cat-pill cat-report-made" data-hist-cat="report_made">Reportes hechos</button>
+                    <button type="button" class="history-cat-pill cat-report-received" data-hist-cat="report_received">Denuncias recibidas</button>
+                </div>
+            </div>
+
+            <div class="history-timeline-list" id="history-timeline-list">
+                <p style="text-align:center; color:var(--text-muted); padding:2rem 0;">Cargando historial...</p>
+            </div>
+        </div>
+    </div>
+
     <script src="leaflet/leaflet.js"></script>
 
-    <script src="app.js?v=20261026-clean"></script>
+    <script src="app.js?v=20261202-comments-fix"></script>
 </body>
 
 </html>
