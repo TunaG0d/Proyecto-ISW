@@ -368,49 +368,285 @@ function initLeafletMap() {
     }, 250);
 }
 
+function orient2D(a, b, c) {
+    return (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+}
+
+function pointOnSegment2D(p, a, b, eps = 1e-12) {
+    return (
+        p[0] <= Math.max(a[0], b[0]) + eps &&
+        p[0] >= Math.min(a[0], b[0]) - eps &&
+        p[1] <= Math.max(a[1], b[1]) + eps &&
+        p[1] >= Math.min(a[1], b[1]) - eps
+    );
+}
+
+function segmentsIntersect2D(a, b, c, d, eps = 1e-12) {
+    if (
+        Math.max(a[0], b[0]) < Math.min(c[0], d[0]) - eps ||
+        Math.min(a[0], b[0]) > Math.max(c[0], d[0]) + eps ||
+        Math.max(a[1], b[1]) < Math.min(c[1], d[1]) - eps ||
+        Math.min(a[1], b[1]) > Math.max(c[1], d[1]) + eps
+    ) {
+        return false;
+    }
+
+    const o1 = orient2D(a, b, c);
+    const o2 = orient2D(a, b, d);
+    const o3 = orient2D(c, d, a);
+    const o4 = orient2D(c, d, b);
+
+    if (((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps)) &&
+        ((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps))) {
+        return true;
+    }
+
+    if (Math.abs(o1) <= eps && pointOnSegment2D(c, a, b, eps)) return true;
+    if (Math.abs(o2) <= eps && pointOnSegment2D(d, a, b, eps)) return true;
+    if (Math.abs(o3) <= eps && pointOnSegment2D(a, c, d, eps)) return true;
+    if (Math.abs(o4) <= eps && pointOnSegment2D(b, c, d, eps)) return true;
+    return false;
+}
+
+function untanglePolygonCoordinates(rawCoords) {
+    if (!Array.isArray(rawCoords)) return [];
+    const pts = [];
+    for (const pt of rawCoords) {
+        if (!Array.isArray(pt) || pt.length < 2) continue;
+        const lat = Number(pt[0]);
+        const lng = Number(pt[1]);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+        const duplicate = pts.some(p => Math.abs(p[0] - lat) < 1e-6 && Math.abs(p[1] - lng) < 1e-6);
+        if (!duplicate) pts.push([lat, lng]);
+    }
+    if (pts.length <= 3) return pts;
+
+    const avgLat = pts.reduce((sum, p) => sum + p[0], 0) / pts.length;
+    const cosLat = Math.max(0.15, Math.cos((avgLat * Math.PI) / 180));
+    const dist = (p, q) => Math.hypot(p[0] - q[0], (p[1] - q[1]) * cosLat);
+
+    const n = pts.length;
+    const maxPasses = n * n * 4;
+    for (let pass = 0; pass < maxPasses; pass++) {
+        let swapped = false;
+        for (let i = 0; i < n && !swapped; i++) {
+            const a = pts[i];
+            const b = pts[(i + 1) % n];
+            for (let j = i + 2; j < n; j++) {
+                if (i === 0 && j === n - 1) continue;
+                const c = pts[j];
+                const d = pts[(j + 1) % n];
+                if (!segmentsIntersect2D(a, b, c, d)) continue;
+
+                const oldLen = dist(a, b) + dist(c, d);
+                const newLen = dist(a, c) + dist(b, d);
+                if (newLen < oldLen - 1e-12) {
+                    let lo = i + 1;
+                    let hi = j;
+                    while (lo < hi) {
+                        const tmp = pts[lo];
+                        pts[lo] = pts[hi];
+                        pts[hi] = tmp;
+                        lo++;
+                        hi--;
+                    }
+                    swapped = true;
+                    break;
+                }
+            }
+        }
+        if (!swapped) break;
+    }
+
+    return pts;
+}
+
+function syncCoordsVertexUI() {
+    const countEl = document.getElementById('coords-vertex-count');
+    const undoBtn = document.getElementById('btn-undo-vertex');
+    const coordsMulti = document.getElementById('song-coords-multi');
+    const count = tempShapeCoordinates.length;
+
+    if (countEl) {
+        countEl.textContent = count === 1 ? '1 pt' : `${count} pts`;
+    }
+    if (undoBtn) {
+        undoBtn.classList.toggle('hidden', count === 0);
+    }
+    if (coordsMulti) {
+        coordsMulti.value = count > 0 ? JSON.stringify(tempShapeCoordinates) : '';
+    }
+}
+
+function updateSubmissionReferenceLatLng(geomType) {
+    const latInput = document.getElementById('song-lat');
+    const lngInput = document.getElementById('song-lng');
+    if (!latInput || !lngInput) return;
+
+    if (tempShapeCoordinates.length === 0) {
+        latInput.value = '';
+        lngInput.value = '';
+        return;
+    }
+
+    if (geomType === 'polygon') {
+        const sumLat = tempShapeCoordinates.reduce((s, p) => s + p[0], 0);
+        const sumLng = tempShapeCoordinates.reduce((s, p) => s + p[1], 0);
+        latInput.value = (sumLat / tempShapeCoordinates.length).toFixed(4);
+        lngInput.value = (sumLng / tempShapeCoordinates.length).toFixed(4);
+    } else {
+        latInput.value = tempShapeCoordinates[0][0];
+        lngInput.value = tempShapeCoordinates[0][1];
+    }
+}
+
+function createDraftVertexIcon(isOrigin = false) {
+    return L.divIcon({
+        className: `draft-vertex-handle${isOrigin ? ' is-origin' : ''}`,
+        html: '<span class="draft-vertex-dot"></span>',
+        iconSize: [20, 20],
+        iconAnchor: [10, 10]
+    });
+}
+
+function renderSubmissionDraftLayer() {
+    if (!map) return;
+    if (tempDraftLayer) {
+        tempDraftLayer.remove();
+        tempDraftLayer = null;
+    }
+
+    const geomTypeInput = document.getElementById('song-geom-type');
+    const geomType = geomTypeInput ? geomTypeInput.value : 'point';
+    const latInput = document.getElementById('song-lat');
+    const lngInput = document.getElementById('song-lng');
+
+    if (geomType === 'point') {
+        const lat = latInput ? parseFloat(latInput.value) : NaN;
+        const lng = lngInput ? parseFloat(lngInput.value) : NaN;
+        if (Number.isFinite(lat) && Number.isFinite(lng)) {
+            const pointMarker = L.marker([lat, lng], {
+                draggable: true,
+                icon: createDraftVertexIcon(true),
+                title: 'Arrastra para mover el punto'
+            });
+            pointMarker.on('click', (ev) => L.DomEvent.stopPropagation(ev));
+            pointMarker.on('drag dragend', (ev) => {
+                const pos = ev.target.getLatLng();
+                if (latInput) latInput.value = parseFloat(pos.lat.toFixed(4));
+                if (lngInput) lngInput.value = parseFloat(pos.lng.toFixed(4));
+                syncPanelStickyNav();
+            });
+            tempDraftLayer = pointMarker.addTo(map);
+        }
+        return;
+    }
+
+    if (tempShapeCoordinates.length === 0) return;
+
+    const group = L.layerGroup();
+    let shapePreviewLayer = null;
+    if (geomType === 'line' && tempShapeCoordinates.length >= 2) {
+        shapePreviewLayer = L.polyline(tempShapeCoordinates, {
+            color: '#A29BFE',
+            weight: 4,
+            dashArray: '4, 6'
+        }).addTo(group);
+    } else if (geomType === 'polygon') {
+        if (tempShapeCoordinates.length >= 3) {
+            shapePreviewLayer = L.polygon(tempShapeCoordinates, {
+                color: '#6C5CE7',
+                fillColor: '#6C5CE7',
+                fillOpacity: 0.32,
+                weight: 2.5
+            }).addTo(group);
+        } else if (tempShapeCoordinates.length === 2) {
+            shapePreviewLayer = L.polyline(tempShapeCoordinates, {
+                color: '#A29BFE',
+                weight: 3,
+                dashArray: '4, 6'
+            }).addTo(group);
+        }
+    }
+
+    tempShapeCoordinates.forEach((pt, idx) => {
+        const vertexMarker = L.marker(pt, {
+            draggable: true,
+            icon: createDraftVertexIcon(idx === 0),
+            title: `Vértice ${idx + 1} (arrastra para mover)`
+        });
+
+        vertexMarker.on('click', (ev) => L.DomEvent.stopPropagation(ev));
+        vertexMarker.on('drag', (ev) => {
+            const pos = ev.target.getLatLng();
+            tempShapeCoordinates[idx] = [
+                parseFloat(pos.lat.toFixed(4)),
+                parseFloat(pos.lng.toFixed(4))
+            ];
+            if (shapePreviewLayer) {
+                shapePreviewLayer.setLatLngs(tempShapeCoordinates);
+            }
+            syncCoordsVertexUI();
+            updateSubmissionReferenceLatLng(geomType);
+        });
+        vertexMarker.on('dragend', () => {
+            if (geomType === 'polygon' && tempShapeCoordinates.length >= 4) {
+                tempShapeCoordinates = untanglePolygonCoordinates(tempShapeCoordinates);
+            }
+            syncCoordsVertexUI();
+            updateSubmissionReferenceLatLng(geomType);
+            syncPanelStickyNav();
+            renderSubmissionDraftLayer();
+        });
+
+        vertexMarker.addTo(group);
+    });
+
+    tempDraftLayer = group.addTo(map);
+}
+
+window.removeLastSubmissionVertex = function () {
+    if (tempShapeCoordinates.length === 0) return;
+    const geomTypeInput = document.getElementById('song-geom-type');
+    const geomType = geomTypeInput ? geomTypeInput.value : 'point';
+
+    tempShapeCoordinates.pop();
+    if (geomType === 'polygon' && tempShapeCoordinates.length >= 4) {
+        tempShapeCoordinates = untanglePolygonCoordinates(tempShapeCoordinates);
+    }
+    syncCoordsVertexUI();
+    updateSubmissionReferenceLatLng(geomType);
+    renderSubmissionDraftLayer();
+    syncPanelStickyNav();
+};
+
 function handleMapClickInSubmission(lat, lng) {
     const geomTypeInput = document.getElementById('song-geom-type');
     const geomType = geomTypeInput ? geomTypeInput.value : 'point';
 
     const latInput = document.getElementById('song-lat');
     const lngInput = document.getElementById('song-lng');
-    const coordsMulti = document.getElementById('song-coords-multi');
 
     if (geomType === 'point') {
         if (latInput) latInput.value = lat;
         if (lngInput) lngInput.value = lng;
         tempShapeCoordinates = [];
-        if (tempDraftLayer) {
-            tempDraftLayer.remove();
-            tempDraftLayer = null;
-        }
+        syncCoordsVertexUI();
+        renderSubmissionDraftLayer();
     } else {
-        // Línea o Polígono: capturar secuencia de vértices
-        tempShapeCoordinates.push([lat, lng]);
-        if (coordsMulti) {
-            coordsMulti.value = JSON.stringify(tempShapeCoordinates);
+        const duplicate = tempShapeCoordinates.some(p => Math.abs(p[0] - lat) < 1e-6 && Math.abs(p[1] - lng) < 1e-6);
+        if (!duplicate) {
+            tempShapeCoordinates.push([lat, lng]);
         }
-        if (latInput && !latInput.value) latInput.value = lat;
-        if (lngInput && !lngInput.value) lngInput.value = lng;
-
-        // Visualizar borrador en el mapa
-        if (tempDraftLayer) tempDraftLayer.remove();
-
-        if (geomType === 'line') {
-            tempDraftLayer = L.polyline(tempShapeCoordinates, {
-                color: '#A29BFE',
-                weight: 4,
-                dashArray: '4, 6'
-            }).addTo(map);
-        } else if (geomType === 'polygon') {
-            tempDraftLayer = L.polygon(tempShapeCoordinates, {
-                color: '#6C5CE7',
-                fillColor: '#6C5CE7',
-                fillOpacity: 0.35,
-                weight: 2
-            }).addTo(map);
+        if (geomType === 'polygon' && tempShapeCoordinates.length >= 4) {
+            tempShapeCoordinates = untanglePolygonCoordinates(tempShapeCoordinates);
         }
+        syncCoordsVertexUI();
+        updateSubmissionReferenceLatLng(geomType);
+        renderSubmissionDraftLayer();
     }
+
+    syncPanelStickyNav();
 }
 
 /* Capa de biomas y ecorregiones */
@@ -1092,7 +1328,8 @@ function renderMapMarkers(songsToRender = null) {
                     dashArray: '6, 6'
                 }).addTo(map);
             } else if (geomType === 'polygon' || geomType === 'area') {
-                shapeLayer = L.polygon(song.coordinates, {
+                const safePolyCoords = untanglePolygonCoordinates(song.coordinates);
+                shapeLayer = L.polygon(safePolyCoords, {
                     color: isSelected ? '#A29BFE' : '#6C5CE7',
                     weight: isSelected ? 3 : 2,
                     fillColor: '#6C5CE7',
@@ -1662,9 +1899,9 @@ function fitMapToOverview(songs = null) {
 
     if (latLngs.length >= 2) {
         const bounds = L.latLngBounds(latLngs);
-        map.fitBounds(bounds, { padding: [65, 65], maxZoom: 6, animate: true, duration: 0.9 });
+        map.fitBounds(bounds, { padding: [65, 65], maxZoom: 8, animate: true, duration: 0.9 });
     } else if (latLngs.length === 1) {
-        map.flyTo(latLngs[0], 5, { duration: 0.9 });
+        map.flyTo(latLngs[0], 7, { duration: 0.9 });
     }
 }
 
@@ -1678,7 +1915,7 @@ window.zoomOutToOverview = function () {
     });
     fitMapToOverview(matches);
     syncSongCardActionToggles();
-    showMapTopoBadge(`Vista Overview: ${matches.length} ${matches.length === 1 ? 'canción' : 'canciones'} en el mapa`, 2600);
+    showMapTopoBadge(`Área ajustada: ${matches.length} ${matches.length === 1 ? 'canción' : 'canciones'} en el mapa`, 2600);
 };
 
 /* Catálogos normalizados para filtros y formularios */
@@ -2421,8 +2658,8 @@ function renderSearchResultsStrip(matches) {
     const countText = matches.length === 1 ? '1 canción' : `${matches.length} canciones`;
 
     const overviewBtnHtml = `
-        <button type="button" class="btn-overview-map" id="btn-map-overview" onclick="zoomOutToOverview()" title="Alejar mapa para ver todas las canciones en vista general (Overview)">
-            <i data-lucide="minimize-2"></i> Overview
+        <button type="button" class="btn-overview-map" id="btn-map-overview" onclick="zoomOutToOverview()" title="Ajustar mapa al cuadro de área que incluye todas las canciones visibles">
+            <i data-lucide="maximize-2"></i> Ajustar
         </button>
     `;
 
@@ -2694,7 +2931,7 @@ function hideSuggestions() {
 
 /* Ficha de canción, reproductor y espacio de discusión */
 
-function selectSong(song, shouldFlyTo = true, openSongPanel = true) {
+function selectSong(song, shouldFlyTo = true, openSongPanel = true, { pushHistory = true } = {}) {
     // Si se selecciona una canción que no estaba visible por un filtro activo (ej. desde Explorador del Mapa o sugerencia difusa),
     // aseguramos que su marcador exista en el mapa restableciendo filtros incompatibles.
     if (map && !markersMap.has(song.id)) {
@@ -2712,8 +2949,13 @@ function selectSong(song, shouldFlyTo = true, openSongPanel = true) {
         renderSearchResultsStrip(allApproved);
     }
 
+    if (pushHistory && currentActiveTab === 'song' && selectedSongId !== null && selectedSongId !== song.id) {
+        pushNavSnapshot();
+    }
+
     selectedSongId = song.id;
     syncSearchResultsActiveItem(song.id);
+    syncPanelStickyNav();
 
     if (shouldFlyTo && map) {
         focusSongOnMap(song.id);
@@ -2799,9 +3041,6 @@ function selectSong(song, shouldFlyTo = true, openSongPanel = true) {
                 </div>
                 <div class="song-card-header-right">
                     ${geomBadgeHtml}
-                    <button type="button" class="btn-report-flag" onclick="openSongReport(${song.id})" title="Reportar contenido inapropiado o problema en esta contribución">
-                        <i data-lucide="alert-triangle"></i>
-                    </button>
                 </div>
             </div>
 
@@ -2847,8 +3086,8 @@ function selectSong(song, shouldFlyTo = true, openSongPanel = true) {
                 <button type="button" class="btn-focus-song btn-action-zoom" id="btn-song-zoom-${song.id}" onclick="toggleSongFocusZoom(${song.id})" aria-pressed="false">
                     <i data-lucide="zoom-in"></i> <span>Acercar Canción</span>
                 </button>
-                <button type="button" class="btn-focus-song btn-action-overview" id="btn-song-overview-${song.id}" onclick="zoomOutToOverview()" aria-pressed="false">
-                    <i data-lucide="minimize-2"></i> <span>Overview</span>
+                <button type="button" class="btn-focus-song btn-action-overview" id="btn-song-overview-${song.id}" onclick="zoomOutToOverview()" aria-pressed="false" title="Ajustar mapa al cuadro de área con todas las canciones visibles">
+                    <i data-lucide="maximize-2"></i> <span>Ajustar</span>
                 </button>
                 <button type="button" class="btn-focus-song btn-action-relief" id="btn-song-relief-${song.id}" onclick="toggleSongRelief(${song.id})" aria-pressed="false">
                     <i data-lucide="mountain-snow"></i> <span>Relieve</span>
@@ -2875,6 +3114,17 @@ function selectSong(song, shouldFlyTo = true, openSongPanel = true) {
                     <div class="shortcut-text">
                         <strong>Comentarios y Discusión</strong>
                         <span id="card-comments-count-${song.id}">Cargando aportes...</span>
+                    </div>
+                    <i data-lucide="chevron-right" class="shortcut-arrow"></i>
+                </button>
+
+                <button type="button" class="song-shortcut-btn shortcut-report" onclick="openSongReport(${song.id})" title="Reportar contenido inapropiado o problema en esta contribución">
+                    <div class="shortcut-icon-wrap">
+                        <i data-lucide="alert-triangle"></i>
+                    </div>
+                    <div class="shortcut-text">
+                        <strong>Reportar canción</strong>
+                        <span>Contenido inapropiado, error o problema</span>
                     </div>
                     <i data-lucide="chevron-right" class="shortcut-arrow"></i>
                 </button>
@@ -3007,9 +3257,13 @@ function clearDiscussionSearch() {
     }
 }
 
-window.openDiscussionSongList = function () {
+window.openDiscussionSongList = function ({ pushHistory = true } = {}) {
+    if (pushHistory && currentActiveTab === 'discussion' && !isDiscussionHubMode) {
+        pushNavSnapshot();
+    }
     isDiscussionHubMode = true;
     renderDiscussionPanel(null);
+    syncPanelStickyNav();
 };
 
 window.selectSongForDiscussion = function (songIdStr) {
@@ -3411,7 +3665,7 @@ function syncSongCardActionToggles() {
         btn.classList.toggle('is-active', isZoomFocused);
         btn.setAttribute('aria-pressed', String(isZoomFocused));
         btn.title = isZoomFocused
-            ? 'Vista acercada activa (haz clic de nuevo para volver a Overview)'
+            ? 'Vista acercada activa (haz clic de nuevo para ajustar al área)'
             : 'Acercar mapa a la ubicación de la canción';
     });
 
@@ -3833,7 +4087,7 @@ function updateResetViewButtonUI() {
     const isZoomedIn = map.getZoom() > 2;
     btnResetView.classList.toggle('hidden', !isZoomedIn);
     if (isZoomedIn) {
-        btnResetView.innerHTML = `<i data-lucide="zoom-out"></i> Alejar mapa (Vista Global)`;
+        btnResetView.innerHTML = `<i data-lucide="maximize-2"></i> Ajustar vista al área`;
         if (window.lucide && typeof window.lucide.createIcons === 'function') {
             lucide.createIcons();
         }
@@ -3941,18 +4195,76 @@ function initNavigation() {
     const btnResetView = document.getElementById('btn-reset-map-view');
     if (btnResetView) {
         btnResetView.addEventListener('click', () => {
-            if (map) {
-                map.flyTo([15, 0], 2, { duration: 1.1 });
-                map.closePopup();
-            }
+            zoomOutToOverview();
         });
     }
 
     updateResetViewButtonUI();
     updateSidebarButtonsUI();
+    syncPanelStickyNav();
 }
 
-function switchTab(tabId) {
+const navHistoryStack = [];
+
+function getCurrentNavSnapshot() {
+    return {
+        tab: currentActiveTab,
+        adminView: currentAdminView,
+        ownerView: currentOwnerView,
+        discussionHub: isDiscussionHubMode,
+        songId: selectedSongId
+    };
+}
+
+function isSameNavSnapshot(a, b) {
+    if (!a || !b) return false;
+    return a.tab === b.tab &&
+        a.adminView === b.adminView &&
+        a.ownerView === b.ownerView &&
+        a.discussionHub === b.discussionHub &&
+        a.songId === b.songId;
+}
+
+function pushNavSnapshot() {
+    if (!currentActiveTab) return;
+    const snap = getCurrentNavSnapshot();
+    const top = navHistoryStack[navHistoryStack.length - 1];
+    if (!isSameNavSnapshot(top, snap)) {
+        navHistoryStack.push(snap);
+        if (navHistoryStack.length > 30) {
+            navHistoryStack.shift();
+        }
+    }
+}
+
+function hasSubmissionDraftContent() {
+    if (tempShapeCoordinates.length > 0 || tempDraftLayer) return true;
+    const geomInput = document.getElementById('song-geom-type');
+    if (geomInput && geomInput.value && geomInput.value !== 'point') return true;
+    if (!songForm) return false;
+
+    const fields = songForm.querySelectorAll('input:not([type="hidden"]), select, textarea');
+    for (const el of fields) {
+        if (el.value && el.value.trim() !== '') return true;
+    }
+    return false;
+}
+
+function syncPanelStickyNav() {
+    const backBtn = document.getElementById('btn-panel-back-global');
+    const cancelBtn = document.getElementById('btn-panel-cancel-contribution');
+
+    if (cancelBtn) {
+        const showCancel = currentActiveTab === 'submit' && Boolean(currentUser) && hasSubmissionDraftContent();
+        cancelBtn.classList.toggle('hidden', !showCancel);
+    }
+    if (backBtn) {
+        const canGoBack = navHistoryStack.length > 0 || currentActiveTab !== 'search';
+        backBtn.disabled = !canGoBack;
+    }
+}
+
+function switchTab(tabId, { pushHistory = true } = {}) {
     if (tabId === 'admin' && !isStaffUser()) {
         openAuthModal('login');
         return;
@@ -3960,6 +4272,10 @@ function switchTab(tabId) {
     if (tabId === 'owner' && !isOwnerUser()) {
         openAuthModal('login');
         return;
+    }
+
+    if (pushHistory && currentActiveTab && currentActiveTab !== tabId) {
+        pushNavSnapshot();
     }
 
     currentActiveTab = tabId;
@@ -3991,9 +4307,46 @@ function switchTab(tabId) {
     } else if (tabId === 'search') {
         setTimeout(() => searchInput && searchInput.focus(), 150);
     }
+
+    syncPanelStickyNav();
 }
 
 window.switchTab = switchTab;
+
+window.goBackTab = function () {
+    const current = getCurrentNavSnapshot();
+    while (navHistoryStack.length > 0) {
+        const prev = navHistoryStack.pop();
+        if (!prev || isSameNavSnapshot(prev, current)) continue;
+        if (prev.tab === 'admin' && !isStaffUser()) continue;
+        if (prev.tab === 'owner' && !isOwnerUser()) continue;
+
+        if (prev.songId && prev.songId !== selectedSongId) {
+            const prevSong = songsDatabase.find(s => s.id === prev.songId);
+            if (prevSong) {
+                selectSong(prevSong, false, false, { pushHistory: false });
+            }
+        }
+        if (prev.tab === 'admin' && prev.adminView) {
+            currentAdminView = prev.adminView;
+        }
+        if (prev.tab === 'owner' && prev.ownerView) {
+            currentOwnerView = prev.ownerView;
+        }
+        if (prev.tab === 'discussion') {
+            isDiscussionHubMode = Boolean(prev.discussionHub);
+        }
+
+        switchTab(prev.tab, { pushHistory: false });
+        return;
+    }
+
+    if (currentActiveTab !== 'search') {
+        switchTab('search', { pushHistory: false });
+    } else {
+        syncPanelStickyNav();
+    }
+};
 
 /* Formulario de contribuciones */
 
@@ -4002,35 +4355,106 @@ const formMessage = document.getElementById('form-message');
 const adminCardsList = document.getElementById('admin-cards-list');
 const pendingCountBadge = document.getElementById('pending-count-badge');
 
-function initSubmissionForm() {
-    if (!songForm) return;
+const GEOM_TYPE_HINTS = {
+    point: 'Representación puntual de una ciudad, poblado o sitio específico.',
+    line: 'Trazado continuo que representa un río, trayecto migratorio o ruta cultural.',
+    polygon: 'Área o polígono cerrado para cuencas hidrográficas, valles o zonas territoriales.'
+};
 
-    // Selector de tipo de delimitación (Punto, Línea, Área)
+function applySubmissionGeomType(gType) {
     const geomBtns = document.querySelectorAll('.geom-btn');
     const geomInput = document.getElementById('song-geom-type');
     const geomHint = document.getElementById('geom-hint-text');
     const coordsMultiGroup = document.getElementById('coords-multi-group');
+    const targetType = GEOM_TYPE_HINTS[gType] ? gType : 'point';
+
+    geomBtns.forEach(b => b.classList.toggle('active', b.getAttribute('data-geom') === targetType));
+    if (geomInput) geomInput.value = targetType;
+    if (geomHint) geomHint.textContent = GEOM_TYPE_HINTS[targetType];
+    if (coordsMultiGroup) coordsMultiGroup.classList.toggle('hidden', targetType === 'point');
+
+    if (targetType === 'polygon' && tempShapeCoordinates.length >= 4) {
+        tempShapeCoordinates = untanglePolygonCoordinates(tempShapeCoordinates);
+        syncCoordsVertexUI();
+        updateSubmissionReferenceLatLng(targetType);
+    }
+    if (map) {
+        renderSubmissionDraftLayer();
+    }
+}
+
+function clearSubmissionDraftState() {
+    if (songForm) songForm.reset();
+    tempShapeCoordinates = [];
+    syncCoordsVertexUI();
+    applySubmissionGeomType('point');
+    if (tempDraftLayer) {
+        tempDraftLayer.remove();
+        tempDraftLayer = null;
+    }
+    syncPanelStickyNav();
+}
+
+window.cancelSongContribution = function () {
+    clearSubmissionDraftState();
+    if (formMessage) {
+        formMessage.textContent = 'Contribución cancelada. Se anuló el proceso y se limpiaron las marcas del mapa.';
+        formMessage.className = 'cancelled';
+        formMessage.classList.remove('hidden');
+        setTimeout(() => formMessage.classList.add('hidden'), 4200);
+    }
+    if (typeof showMapTopoBadge === 'function') {
+        showMapTopoBadge('Contribución cancelada', 2200);
+    }
+};
+
+function initSubmissionForm() {
+    if (!songForm) return;
+
+    const geomBtns = document.querySelectorAll('.geom-btn');
+    const geomInput = document.getElementById('song-geom-type');
 
     geomBtns.forEach(btn => {
         btn.addEventListener('click', () => {
-            geomBtns.forEach(b => b.classList.remove('active'));
-            btn.classList.add('active');
-
-            const gType = btn.getAttribute('data-geom');
-            if (geomInput) geomInput.value = gType;
-
-            if (gType === 'point') {
-                if (geomHint) geomHint.textContent = 'Representación puntual de una ciudad, poblado o sitio específico.';
-                if (coordsMultiGroup) coordsMultiGroup.classList.add('hidden');
-            } else if (gType === 'line') {
-                if (geomHint) geomHint.textContent = 'Trazado continuo que representa un río, trayecto migratorio o ruta cultural.';
-                if (coordsMultiGroup) coordsMultiGroup.classList.remove('hidden');
-            } else if (gType === 'polygon') {
-                if (geomHint) geomHint.textContent = 'Área o polígono cerrado para cuencas hidrográficas, valles o zonas territoriales.';
-                if (coordsMultiGroup) coordsMultiGroup.classList.remove('hidden');
-            }
+            applySubmissionGeomType(btn.getAttribute('data-geom'));
+            syncPanelStickyNav();
         });
     });
+
+    songForm.addEventListener('input', syncPanelStickyNav);
+    songForm.addEventListener('change', syncPanelStickyNav);
+
+    const coordsMultiInput = document.getElementById('song-coords-multi');
+    if (coordsMultiInput) {
+        coordsMultiInput.addEventListener('change', () => {
+            const geomType = geomInput ? geomInput.value : 'point';
+            if (geomType === 'point') return;
+            const raw = coordsMultiInput.value.trim();
+            if (!raw) {
+                tempShapeCoordinates = [];
+                syncCoordsVertexUI();
+                renderSubmissionDraftLayer();
+                syncPanelStickyNav();
+                return;
+            }
+            try {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed)) {
+                    const valid = parsed.filter(pt => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
+                        .map(pt => [Number(pt[0]), Number(pt[1])]);
+                    tempShapeCoordinates = geomType === 'polygon'
+                        ? untanglePolygonCoordinates(valid)
+                        : valid;
+                    syncCoordsVertexUI();
+                    updateSubmissionReferenceLatLng(geomType);
+                    renderSubmissionDraftLayer();
+                    syncPanelStickyNav();
+                }
+            } catch (_) {
+                // La validación de JSON se informa al enviar
+            }
+        });
+    }
 
     songForm.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -4039,12 +4463,48 @@ function initSubmissionForm() {
         const coordsMultiVal = document.getElementById('song-coords-multi') ? document.getElementById('song-coords-multi').value.trim() : '';
 
         let parsedCoordinates = null;
-        if (geomType !== 'point' && coordsMultiVal) {
+        if (geomType !== 'point') {
+            if (!coordsMultiVal) {
+                const minMsg = geomType === 'polygon'
+                    ? 'Un área o polígono necesita al menos 3 vértices marcados en el mapa.'
+                    : 'Una línea o río necesita al menos 2 vértices marcados en el mapa.';
+                if (formMessage) {
+                    formMessage.textContent = minMsg;
+                    formMessage.className = 'error';
+                    formMessage.classList.remove('hidden');
+                }
+                return;
+            }
             try {
                 parsedCoordinates = JSON.parse(coordsMultiVal);
             } catch (err) {
                 alert("Las coordenadas del trazado deben ser un arreglo JSON válido (ej: [[-31.39, -58.01], [-32.48, -58.23]]). Haz clic sobre el mapa para capturarlas automáticamente.");
                 return;
+            }
+            if (!Array.isArray(parsedCoordinates)) {
+                alert("Las coordenadas deben ser un arreglo JSON válido de puntos [[lat, lng], ...].");
+                return;
+            }
+            if (geomType === 'line' && parsedCoordinates.length < 2) {
+                if (formMessage) {
+                    formMessage.textContent = 'Una línea o río necesita al menos 2 vértices en el mapa.';
+                    formMessage.className = 'error';
+                    formMessage.classList.remove('hidden');
+                }
+                return;
+            }
+            if (geomType === 'polygon') {
+                parsedCoordinates = untanglePolygonCoordinates(parsedCoordinates);
+                if (parsedCoordinates.length < 3) {
+                    if (formMessage) {
+                        formMessage.textContent = 'Un área o polígono necesita al menos 3 vértices distintos en el mapa.';
+                        formMessage.className = 'error';
+                        formMessage.classList.remove('hidden');
+                    }
+                    return;
+                }
+                tempShapeCoordinates = parsedCoordinates;
+                syncCoordsVertexUI();
             }
         }
 
@@ -4109,12 +4569,7 @@ function initSubmissionForm() {
         formMessage.className = 'success';
         formMessage.classList.remove('hidden');
 
-        songForm.reset();
-        tempShapeCoordinates = [];
-        if (tempDraftLayer) {
-            tempDraftLayer.remove();
-            tempDraftLayer = null;
-        }
+        clearSubmissionDraftState();
 
         setTimeout(() => formMessage.classList.add('hidden'), 5500);
     });
@@ -4151,8 +4606,12 @@ function updatePendingBadge() {
 
 /* Panel de moderación y administración */
 
-function switchAdminView(viewName) {
-    currentAdminView = viewName || 'songs';
+function switchAdminView(viewName, { pushHistory = false } = {}) {
+    const nextView = viewName || 'songs';
+    if (pushHistory && currentActiveTab === 'admin' && currentAdminView !== nextView) {
+        pushNavSnapshot();
+    }
+    currentAdminView = nextView;
     document.querySelectorAll('.admin-section-tab').forEach(btn => {
         btn.classList.toggle('active', btn.getAttribute('data-admin-view') === currentAdminView);
     });
@@ -4172,12 +4631,13 @@ function switchAdminView(viewName) {
     } else if (currentAdminView === 'users') {
         loadAndRenderAdminUsers();
     }
+    syncPanelStickyNav();
 }
 
 function initAdminFilterBar() {
     document.querySelectorAll('.admin-section-tab').forEach(btn => {
         btn.addEventListener('click', () => {
-            switchAdminView(btn.getAttribute('data-admin-view') || 'songs');
+            switchAdminView(btn.getAttribute('data-admin-view') || 'songs', { pushHistory: true });
         });
     });
 
@@ -4820,9 +5280,13 @@ window.toggleUserBanAction = async (userId, shouldBan) => {
 
 /* Panel del propietario: moderadores, usuarios y reportes confidenciales */
 
-function switchOwnerView(viewName) {
+function switchOwnerView(viewName, { pushHistory = false } = {}) {
     if (!isOwnerUser()) return;
-    currentOwnerView = viewName || 'moderators';
+    const nextView = viewName || 'moderators';
+    if (pushHistory && currentActiveTab === 'owner' && currentOwnerView !== nextView) {
+        pushNavSnapshot();
+    }
+    currentOwnerView = nextView;
     document.querySelectorAll('#owner-section-tabs .admin-section-tab').forEach(btn => {
         btn.classList.toggle('active', btn.getAttribute('data-owner-view') === currentOwnerView);
     });
@@ -4838,12 +5302,13 @@ function switchOwnerView(viewName) {
     if (currentOwnerView === 'moderators') loadAndRenderOwnerModerators();
     else if (currentOwnerView === 'users') loadAndRenderOwnerUsers();
     else if (currentOwnerView === 'mod-reports') loadAndRenderOwnerModReports();
+    syncPanelStickyNav();
 }
 
 function initOwnerPanel() {
     document.querySelectorAll('#owner-section-tabs .admin-section-tab').forEach(btn => {
         btn.addEventListener('click', () => {
-            switchOwnerView(btn.getAttribute('data-owner-view') || 'moderators');
+            switchOwnerView(btn.getAttribute('data-owner-view') || 'moderators', { pushHistory: true });
         });
     });
 
@@ -5267,6 +5732,7 @@ function applyRoleUI() {
         submitGate.classList.toggle('hidden', Boolean(currentUser));
         songForm.classList.toggle('hidden', !currentUser);
     }
+    syncPanelStickyNav();
 
     // Estado de sesión en barra lateral y botón flotante
     const roleDotClass = currentUser
