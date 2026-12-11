@@ -171,35 +171,42 @@ function saveSongs(songs) {
     localStorage.setItem('atlas_musical_songs_v4', JSON.stringify(songs));
 }
 
+function createEmptyCategoryFilters() {
+    return {
+        genre: '',
+        subgenre: '',
+        artist: '',
+        country: '',
+        climate: '',
+        language: '',
+        rel_eje1: '',
+        rel_eje2: '',
+        rel_eje3: '',
+        rel_eje5: '',
+        rel_contrast: ''
+    };
+}
+
 let songsDatabase = getStoredSongs();
 let selectedSongId = null;
 let currentActiveTab = 'search';
 let currentSearchQuery = '';
-let activeCategoryFilters = {
-    genre: '',
-    subgenre: '',
-    artist: '',
-    biome: '',
-    country: '',
-    climate: '',
-    language: ''
-};
+let activeCategoryFilters = createEmptyCategoryFilters();
+let activeSearchRadiusKm = null;
+let lastPointedCoords = null;
 let activeYearFrom = null;
 let activeYearTo = null;
 let activeYearUnknownOnly = false;
 let activeFilterPopoverKey = null;
 const lyricsTranslationCache = new Map();
-let isLegendPinned = false;
-let isLegendMinimized = true;
-let savedLegendExpandedSize = { width: '', height: '' };
 const savedMapMode = localStorage.getItem('atlas_map_mode');
-let currentMapMode = (savedMapMode && savedMapMode !== 'dark') ? savedMapMode : 'terrain';
-let previousNonTerrainMode = (currentMapMode !== 'terrain') ? currentMapMode : 'roadmap';
+let currentMapMode = (savedMapMode === 'political' || savedMapMode === 'terrain') ? savedMapMode : 'political';
+let previousNonTerrainMode = 'political';
 let activeSongViewState = 'overview';
 let currentAdminFilter = 'pending';
 let topoBadgeTimeout = null;
 
-// Leaflet y Capas
+// Mapa Leaflet, capas base, marcadores y límites políticos locales
 let map = null;
 let currentBaseLayer = null;
 const tileLayers = {};
@@ -207,40 +214,27 @@ const markersMap = new Map();
 const geometriesMap = new Map();
 let pointedLocationMarker = null;
 
-// Capa de Biomas GeoJSON (Global WWF / RESOLVE 2017)
-let biomesGeoJsonLayer = null;
-let biomesCanvasRenderer = null;
-let biomesFeaturesData = [];
-let biomesCatalogList = [];
-const biomesCatalogMap = new Map();
-let activeBiomeHighlightIds = new Set();
-let searchHighlightedBiomeIds = new Set();
-let isBiomesLayerActive = false;
-
-// Coordenadas interactivas temporales para formularios
+// Coordenadas interactivas temporales para formularios de contribución y edición
 let tempShapeCoordinates = [];
 let tempDraftLayer = null;
 
+let politicalBordersLayer = null;
+let politicalBordersCanvas = null;
+let politicalBordersLoadingPromise = null;
+
 const TILE_PROVIDERS = {
+    political: {
+        url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+        options: {
+            maxZoom: 19,
+            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+        }
+    },
     terrain: {
         url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
         options: {
             maxZoom: 17,
-            attribution: 'Topografía: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (&copy; <a href="https://openstreetmap.org/copyright">OSM</a>)'
-        }
-    },
-    hybrid: {
-        url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-        options: {
-            maxZoom: 19,
-            attribution: 'Satélite &copy; Esri'
-        }
-    },
-    roadmap: {
-        url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-        options: {
-            maxZoom: 19,
-            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+            attribution: 'Topografía y Relieve: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (&copy; <a href="https://openstreetmap.org/copyright">OSM</a>)'
         }
     }
 };
@@ -301,6 +295,9 @@ async function syncWithBackend() {
         songsDatabase = data.songs;
         saveSongs(songsDatabase);
         populateAdvancedFilterOptions();
+        if (typeof refreshTimelineBoundsAndUI === 'function') {
+            refreshTimelineBoundsAndUI(false);
+        }
         applyActiveSearchFilters({ fitOverview: false });
         if (isStaffUser()) {
             renderAdminList();
@@ -314,6 +311,20 @@ async function syncWithBackend() {
 }
 
 /* Inicialización del mapa Leaflet y capas base */
+
+function handleLeafletMapClick(e) {
+    if (!e || !e.latlng) return;
+    const lat = parseFloat(e.latlng.lat.toFixed(4));
+    const lng = parseFloat(e.latlng.lng.toFixed(4));
+
+    if (currentActiveTab === 'map') {
+        reverseGeocodePoint(lat, lng, (placeName) => {
+            pointLocationOnMap(lat, lng, placeName);
+        });
+    } else if (currentActiveTab === 'submit') {
+        handleMapClickInSubmission(lat, lng);
+    }
+}
 
 function initLeafletMap() {
     const mapContainer = document.getElementById('map-container');
@@ -338,27 +349,18 @@ function initLeafletMap() {
     L.control.zoom({ position: 'bottomright' }).addTo(map);
     map.on('zoomend', updateResetViewButtonUI);
 
+    tileLayers.political = L.tileLayer(TILE_PROVIDERS.political.url, TILE_PROVIDERS.political.options);
     tileLayers.terrain = L.tileLayer(TILE_PROVIDERS.terrain.url, TILE_PROVIDERS.terrain.options);
-    tileLayers.hybrid = L.tileLayer(TILE_PROVIDERS.hybrid.url, TILE_PROVIDERS.hybrid.options);
-    tileLayers.roadmap = L.tileLayer(TILE_PROVIDERS.roadmap.url, TILE_PROVIDERS.roadmap.options);
+
+    if (!map.getPane('politicalBordersPane')) {
+        const pane = map.createPane('politicalBordersPane');
+        pane.style.zIndex = '350';
+    }
+    politicalBordersCanvas = L.canvas({ pane: 'politicalBordersPane', padding: 0.35 });
 
     setMapVisualMode(currentMapMode, false);
 
-    // Cargar capa de Biomas mundiales / latinoamericanos
-    loadBiomesLayer();
-
-    map.on('click', (e) => {
-        const lat = parseFloat(e.latlng.lat.toFixed(4));
-        const lng = parseFloat(e.latlng.lng.toFixed(4));
-
-        if (currentActiveTab === 'map') {
-            reverseGeocodePoint(lat, lng, (placeName) => {
-                pointLocationOnMap(lat, lng, placeName);
-            });
-        } else if (currentActiveTab === 'submit') {
-            handleMapClickInSubmission(lat, lng);
-        }
-    });
+    map.on('click', handleLeafletMapClick);
 
     renderMapMarkers();
     pointLocationOnMap(-13.1631, -72.5450, "Cusco / Machu Picchu, Perú");
@@ -647,626 +649,25 @@ function handleMapClickInSubmission(lat, lng) {
     }
 
     syncPanelStickyNav();
-}
 
-/* Capa de biomas y ecorregiones */
-
-function getBiomeMetaForFeature(feature) {
-    const p = (feature && feature.properties) || {};
-    if (p.biomeId && biomesCatalogMap.has(p.biomeId)) {
-        return biomesCatalogMap.get(p.biomeId);
-    }
-    return {
-        id: p.biomeId || 'unknown',
-        name: p.name || 'Bioma',
-        color: p.color || '#6C5CE7',
-        climate: p.climate || 'Variable',
-        altitude: p.altitude || 'Diversa',
-        acoustic: p.acoustic || 'Paisaje sonoro regional.',
-        instruments: p.instruments || 'Instrumentos tradicionales',
-        musicalTradition: p.musical_tradition || 'Tradición musical regional'
-    };
-}
-
-function getEffectiveHighlightedBiomeIds() {
-    if (searchHighlightedBiomeIds.size > 0) {
-        return searchHighlightedBiomeIds;
-    }
-    if (activeBiomeHighlightIds.size > 0) {
-        return activeBiomeHighlightIds;
-    }
-    return null;
-}
-
-function isBiomeFeatureVisible(feature) {
-    const highlighted = getEffectiveHighlightedBiomeIds();
-    if (!highlighted) return true;
-    const meta = getBiomeMetaForFeature(feature);
-    return highlighted.has(meta.id);
-}
-
-function getBiomeFeatureStyle(feature) {
-    const meta = getBiomeMetaForFeature(feature);
-    const highlighted = getEffectiveHighlightedBiomeIds();
-
-    if (highlighted) {
-        if (highlighted.has(meta.id)) {
-            return {
-                color: '#FFFFFF',
-                weight: 1.4,
-                opacity: 0.92,
-                fillColor: meta.color,
-                fillOpacity: 0.56
-            };
-        }
-        return {
-            color: 'transparent',
-            weight: 0,
-            opacity: 0,
-            fillColor: meta.color,
-            fillOpacity: 0
-        };
-    }
-
-    return {
-        color: meta.color,
-        weight: 0.8,
-        opacity: 0.72,
-        fillColor: meta.color,
-        fillOpacity: 0.34
-    };
-}
-
-function refreshBiomeStyles() {
-    if (!biomesGeoJsonLayer) return;
-    biomesGeoJsonLayer.setStyle(getBiomeFeatureStyle);
-}
-
-function syncBiomesLegendUI() {
-    const highlighted = getEffectiveHighlightedBiomeIds();
-    const listEl = document.getElementById('biomes-legend-list');
-    if (listEl) {
-        listEl.querySelectorAll('.biome-legend-chip').forEach(chip => {
-            const bid = chip.getAttribute('data-biome-id');
-            chip.classList.toggle('active', Boolean(highlighted && highlighted.has(bid)));
-        });
-    }
-
-    const resetBtn = document.getElementById('btn-reset-biome-highlight');
-    if (resetBtn) {
-        resetBtn.classList.toggle('hidden', !highlighted);
-        if (highlighted) {
-            resetBtn.textContent = highlighted.size > 1 ? `Todos (${highlighted.size})` : 'Todos';
-        }
-    }
-
-    const bubbleCount = document.getElementById('biomes-bubble-count');
-    if (bubbleCount) {
-        const count = highlighted ? highlighted.size : 0;
-        bubbleCount.textContent = String(count);
-        bubbleCount.classList.toggle('hidden', count === 0);
-    }
-}
-
-function syncBiomesLayerVisibility() {
-    if (!map || !biomesGeoJsonLayer) return;
-
-    const shouldShowLayer = isBiomesLayerActive || searchHighlightedBiomeIds.size > 0;
-
-    if (shouldShowLayer) {
-        if (!map.hasLayer(biomesGeoJsonLayer)) {
-            biomesGeoJsonLayer.addTo(map);
-        }
-        refreshBiomeStyles();
-    } else {
-        if (map.hasLayer(biomesGeoJsonLayer)) {
-            map.removeLayer(biomesGeoJsonLayer);
-        }
-    }
-
-    syncBiomesLegendUI();
-}
-
-async function loadBiomesLayer() {
-    let geojsonData = null;
-    const response = await apiRequest(`${API_BASE}/biomes?v=20261201-ice`);
-    if (response && response.features) {
-        geojsonData = response;
-    } else {
-        try {
-            const fallbackRes = await fetch('biomes.json?v=20261201-ice');
-            if (fallbackRes.ok) geojsonData = await fallbackRes.json();
-        } catch (e) {
-            console.warn("No se pudo cargar biomes.json localmente:", e);
-        }
-    }
-
-    if (!geojsonData || !geojsonData.features) return;
-    biomesFeaturesData = geojsonData.features;
-
-    biomesCatalogMap.clear();
-    biomesCatalogList = Array.isArray(geojsonData.biomeCatalog) ? geojsonData.biomeCatalog : [];
-    biomesCatalogList.forEach(item => biomesCatalogMap.set(item.id, item));
-
-    biomesCanvasRenderer = L.canvas({ padding: 0.5 });
-
-    biomesGeoJsonLayer = L.geoJSON(geojsonData, {
-        renderer: biomesCanvasRenderer,
-        style: getBiomeFeatureStyle,
-        onEachFeature: (feature, layer) => {
-            const p = feature.properties || {};
-            const meta = getBiomeMetaForFeature(feature);
-            const ecoName = p.eco || p.name || meta.name;
-            const realmLabel = p.realm ? `<span style="color:#9BA4B4;">${p.realm}</span>` : '';
-
-            layer.bindTooltip(`
-                <div style="font-family:'Outfit',sans-serif; font-size:0.78rem; line-height:1.35; max-width:250px;">
-                    <strong style="color:${meta.color};">${meta.name}</strong><br>
-                    <span><strong>Ecorregión:</strong> ${ecoName}</span><br>
-                    ${realmLabel}
-                </div>
-            `, { sticky: true, opacity: 0.96 });
-
-            layer.on({
-                mouseover: (e) => {
-                    if (!isBiomeFeatureVisible(feature)) {
-                        e.target.closeTooltip();
-                        return;
-                    }
-                    const l = e.target;
-                    l.setStyle({ fillOpacity: 0.66, weight: 2, color: '#FFFFFF' });
-                },
-                mouseout: (e) => {
-                    const l = e.target;
-                    l.setStyle(getBiomeFeatureStyle(feature));
-                },
-                click: (e) => {
-                    if (!isBiomeFeatureVisible(feature)) return;
-                    L.DomEvent.stopPropagation(e);
-                    if (map) {
-                        map.fitBounds(layer.getBounds(), { padding: [40, 40], maxZoom: 7 });
-                    }
-                    updateTerrainInsightCard(
-                        `${ecoName}`,
-                        `${meta.name} | Clima: ${meta.climate}`,
-                        `${meta.acoustic} Tradiciones musicales: ${meta.musicalTradition}`,
-                        p.realm || meta.name,
-                        meta.instruments
-                    );
-                    showMapTopoBadge(`Bioma: ${meta.name} (${ecoName})`);
+    // Autocompletar país / ISO 3166 si aún está vacío (no bloqueante)
+    const countryEl = document.getElementById('song-country');
+    const cIsoEl = document.getElementById('song-country-iso');
+    const rIsoEl = document.getElementById('song-region-iso');
+    if (countryEl && cIsoEl && (!countryEl.value.trim() || !cIsoEl.value.trim())) {
+        fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=8`)
+            .then(r => r.json())
+            .then(data => {
+                const addr = data && data.address;
+                if (!addr) return;
+                if (!countryEl.value.trim() && addr.country) countryEl.value = addr.country;
+                if (!cIsoEl.value.trim() && addr.country_code) cIsoEl.value = String(addr.country_code).toUpperCase();
+                if (rIsoEl && !rIsoEl.value.trim() && addr['ISO3166-2-lvl4']) {
+                    rIsoEl.value = String(addr['ISO3166-2-lvl4']).toUpperCase();
                 }
-            });
-        }
-    });
-
-    populateBiomesLegend(biomesCatalogList);
-    syncSearchBiomeHighlight();
-}
-
-function toggleBiomesLayer(forceState = null) {
-    if (!map || !biomesGeoJsonLayer) return;
-
-    if (forceState !== null) {
-        isBiomesLayerActive = forceState;
-    } else {
-        isBiomesLayerActive = !isBiomesLayerActive;
+            })
+            .catch(() => {});
     }
-
-    const floatingBtn = document.getElementById('floating-btn-biomes');
-    const floatingBiomesText = document.getElementById('floating-biomes-text');
-    const legendEl = document.getElementById('biomes-legend');
-
-    if (isBiomesLayerActive) {
-        if (floatingBtn) floatingBtn.classList.add('active');
-        if (floatingBiomesText) floatingBiomesText.textContent = 'Capa de Biomas (Activa)';
-        if (legendEl) {
-            if (!isLegendPinned) {
-                positionBiomesLegendBelowTopo(legendEl);
-            }
-            legendEl.classList.remove('hidden');
-            setBiomesLegendMinimized(true);
-        }
-        syncBiomesLayerVisibility();
-        const highlighted = getEffectiveHighlightedBiomeIds();
-        if (highlighted && highlighted.size > 0) {
-            showMapTopoBadge("Capa de Biomas activa — abre la burbuja de Biomas debajo de Relieve");
-        } else {
-            showMapTopoBadge("Capa de Biomas activa — burbuja móvil disponible debajo de Relieve");
-        }
-    } else {
-        if (floatingBtn) floatingBtn.classList.remove('active');
-        if (floatingBiomesText) floatingBiomesText.textContent = 'Capa de Biomas';
-        if (legendEl) {
-            legendEl.classList.add('hidden');
-            setBiomesLegendMinimized(true);
-        }
-        syncBiomesLayerVisibility();
-    }
-}
-
-function setActiveBiomeHighlight(biomeId) {
-    if (biomeId === null) {
-        activeBiomeHighlightIds.clear();
-        searchHighlightedBiomeIds.clear();
-        if (activeCategoryFilters.biome) {
-            activeCategoryFilters.biome = '';
-            updateAdvancedFiltersBadgeAndChips();
-        }
-        if (currentSearchQuery && detectBiomeIdsFromQuery(currentSearchQuery).size > 0) {
-            clearSearchQueryUI();
-        }
-        applyActiveSearchFilters();
-        showMapTopoBadge("Mostrando los 15 biomas globales (821 ecorregiones)");
-        return;
-    }
-
-    // Si había biomas resaltados desde el buscador, pasarlos a la selección múltiple de la leyenda antes de alternar
-    if (searchHighlightedBiomeIds.size > 0) {
-        searchHighlightedBiomeIds.forEach(id => activeBiomeHighlightIds.add(id));
-        searchHighlightedBiomeIds.clear();
-    }
-
-    const willActivate = !activeBiomeHighlightIds.has(biomeId);
-    if (willActivate) {
-        activeBiomeHighlightIds.add(biomeId);
-    } else {
-        activeBiomeHighlightIds.delete(biomeId);
-    }
-
-    if (willActivate) {
-        if (activeCategoryFilters.biome && !detectBiomeIdsFromQuery(activeCategoryFilters.biome).has(biomeId)) {
-            activeCategoryFilters.biome = '';
-            updateAdvancedFiltersBadgeAndChips();
-        }
-        const queryBiomes = detectBiomeIdsFromQuery(currentSearchQuery);
-        if (queryBiomes.size > 0 && !queryBiomes.has(biomeId)) {
-            clearSearchQueryUI();
-        }
-    }
-
-    const matches = getFilteredApprovedSongs();
-    renderMapMarkers(matches);
-    renderSearchResultsStrip(matches);
-    syncBiomesLayerVisibility();
-
-    if (activeBiomeHighlightIds.size === 1) {
-        const singleId = [...activeBiomeHighlightIds][0];
-        const meta = biomesCatalogMap.get(singleId);
-        if (meta) {
-            updateTerrainInsightCard(
-                meta.name,
-                `Altitud: ${meta.altitude} | Clima: ${meta.climate}`,
-                `${meta.acoustic} Tradiciones musicales: ${meta.musicalTradition}`,
-                `${meta.ecoregionCount} ecorregiones globales`,
-                meta.instruments
-            );
-            showMapTopoBadge(`Resaltando bioma global: ${meta.name}`);
-        }
-    } else if (activeBiomeHighlightIds.size > 1) {
-        const names = [...activeBiomeHighlightIds]
-            .map(id => biomesCatalogMap.get(id)?.name)
-            .filter(Boolean);
-        const totalEcoregions = [...activeBiomeHighlightIds]
-            .reduce((acc, id) => acc + (biomesCatalogMap.get(id)?.ecoregionCount || 0), 0);
-        updateTerrainInsightCard(
-            `${activeBiomeHighlightIds.size} Biomas Globales Seleccionados`,
-            `Selección múltiple activa`,
-            names.join(' • '),
-            `${totalEcoregions} ecorregiones globales`,
-            'Comparativa multibioma'
-        );
-        showMapTopoBadge(`Resaltando ${activeBiomeHighlightIds.size} biomas globales en el mapa`);
-    } else {
-        showMapTopoBadge("Mostrando los 15 biomas globales (821 ecorregiones)");
-    }
-}
-
-function populateBiomesLegend(catalog) {
-    const listEl = document.getElementById('biomes-legend-list');
-    if (!listEl) return;
-    listEl.innerHTML = '';
-
-    catalog.forEach(item => {
-        const chip = document.createElement('div');
-        chip.className = 'biome-legend-chip';
-        chip.setAttribute('data-biome-id', item.id);
-        chip.innerHTML = `
-            <div class="biome-legend-chip-left">
-                <span class="biome-color-dot" style="background:${item.color};"></span>
-                <span class="biome-legend-name" title="${item.name} (${item.enName})">${item.name}</span>
-            </div>
-            <span class="biome-legend-count" title="${item.ecoregionCount} ecorregiones">${item.ecoregionCount}</span>
-        `;
-        chip.addEventListener('click', () => {
-            setActiveBiomeHighlight(item.id);
-        });
-        listEl.appendChild(chip);
-    });
-
-    const resetBtn = document.getElementById('btn-reset-biome-highlight');
-    if (resetBtn) {
-        resetBtn.onclick = () => setActiveBiomeHighlight(null);
-    }
-
-    const closeBtn = document.getElementById('btn-close-biomes-legend');
-    if (closeBtn) {
-        closeBtn.onclick = (e) => {
-            e.stopPropagation();
-            setBiomesLegendMinimized(true);
-        };
-    }
-
-    initDraggableResizableLegend();
-}
-
-function positionBiomesLegendBelowTopo(legendEl) {
-    if (!legendEl) return;
-    const mapArea = document.querySelector('.main-map-area');
-    const topoBtn = document.getElementById('floating-btn-topo');
-
-    legendEl.style.left = 'auto';
-    legendEl.style.bottom = 'auto';
-    legendEl.classList.add('anchor-right');
-    legendEl.classList.remove('anchor-left');
-
-    if (mapArea && topoBtn) {
-        const areaRect = mapArea.getBoundingClientRect();
-        const topoRect = topoBtn.getBoundingClientRect();
-        if (topoRect.height > 0) {
-            const topPx = Math.round(topoRect.bottom - areaRect.top + 10);
-            const rightPx = Math.max(8, Math.round(areaRect.right - topoRect.right));
-            legendEl.style.top = `${topPx}px`;
-            legendEl.style.right = `${rightPx}px`;
-            return;
-        }
-    }
-
-    legendEl.style.top = '181px';
-    legendEl.style.right = '18px';
-}
-
-function clampLegendIntoMapViewport(legendEl, mapArea) {
-    if (!legendEl || !mapArea) return;
-    const areaRect = mapArea.getBoundingClientRect();
-    const legendRect = legendEl.getBoundingClientRect();
-    if (areaRect.width <= 0 || areaRect.height <= 0) return;
-
-    const topVal = parseFloat(legendEl.style.top);
-    if (!isNaN(topVal)) {
-        const clampedTop = Math.max(8, Math.min(areaRect.height - legendRect.height - 8, topVal));
-        legendEl.style.top = `${clampedTop}px`;
-    }
-
-    const leftVal = parseFloat(legendEl.style.left);
-    const rightVal = parseFloat(legendEl.style.right);
-    if (!isNaN(leftVal)) {
-        const clampedLeft = Math.max(8, Math.min(areaRect.width - legendRect.width - 8, leftVal));
-        legendEl.style.left = `${clampedLeft}px`;
-    } else if (!isNaN(rightVal)) {
-        const clampedRight = Math.max(8, Math.min(areaRect.width - legendRect.width - 8, rightVal));
-        legendEl.style.right = `${clampedRight}px`;
-    }
-}
-
-function setBiomesLegendMinimized(minimized) {
-    const legendEl = document.getElementById('biomes-legend');
-    const mapArea = document.querySelector('.main-map-area');
-    if (!legendEl) return;
-
-    const wasMinimized = legendEl.classList.contains('is-minimized');
-    isLegendMinimized = Boolean(minimized);
-
-    if (isLegendMinimized) {
-        if (!wasMinimized) {
-            savedLegendExpandedSize.width = legendEl.style.width || '';
-            savedLegendExpandedSize.height = legendEl.style.height || '';
-        }
-        legendEl.style.width = '';
-        legendEl.style.height = '';
-        legendEl.classList.add('is-minimized');
-    } else {
-        legendEl.classList.remove('is-minimized');
-        if (savedLegendExpandedSize.width) legendEl.style.width = savedLegendExpandedSize.width;
-        if (savedLegendExpandedSize.height) legendEl.style.height = savedLegendExpandedSize.height;
-        requestAnimationFrame(() => clampLegendIntoMapViewport(legendEl, mapArea));
-    }
-
-    if (window.lucide) lucide.createIcons();
-}
-
-function initDraggableResizableLegend() {
-    const legendEl = document.getElementById('biomes-legend');
-    const dragHandle = document.getElementById('biomes-legend-drag-handle');
-    const bubbleEl = document.getElementById('biomes-legend-bubble');
-    const pinBtn = document.getElementById('btn-pin-biomes-legend');
-    const resizer = document.getElementById('biomes-legend-resizer');
-    const mapArea = document.querySelector('.main-map-area');
-
-    if (!legendEl || !dragHandle || !mapArea || legendEl.dataset.interactiveInit === '1') return;
-    legendEl.dataset.interactiveInit = '1';
-
-    const updatePinUI = () => {
-        legendEl.classList.toggle('is-pinned', isLegendPinned);
-        if (pinBtn) {
-            pinBtn.classList.toggle('pinned', isLegendPinned);
-            pinBtn.title = isLegendPinned
-                ? 'Desfijar leyenda para poder moverla'
-                : 'Fijar posición de la leyenda (actualmente móvil)';
-        }
-    };
-
-    if (pinBtn) {
-        pinBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            isLegendPinned = !isLegendPinned;
-            updatePinUI();
-            showMapTopoBadge(isLegendPinned ? 'Leyenda de biomas fijada' : 'Leyenda de biomas libre (puedes moverla)', 2200);
-        });
-    }
-
-    // Arrastre de la leyenda o burbuja circular (móvil por defecto)
-    let isDragging = false;
-    let dragFromBubble = false;
-    let didMoveDuringDrag = false;
-    let dragStartX = 0;
-    let dragStartY = 0;
-    let startLeft = 0;
-    let startTop = 0;
-
-    const beginDrag = (e, fromBubble) => {
-        if (e.button !== undefined && e.button !== 0) return;
-        if (!fromBubble && (isLegendPinned || e.target.closest('button'))) return;
-
-        e.preventDefault();
-        e.stopPropagation();
-
-        const areaRect = mapArea.getBoundingClientRect();
-        const legendRect = legendEl.getBoundingClientRect();
-
-        startLeft = legendRect.left - areaRect.left;
-        startTop = legendRect.top - areaRect.top;
-        dragStartX = e.clientX;
-        dragStartY = e.clientY;
-        dragFromBubble = fromBubble;
-        didMoveDuringDrag = false;
-
-        if (!isLegendPinned) {
-            isDragging = true;
-            if (!fromBubble) {
-                legendEl.style.left = `${startLeft}px`;
-                legendEl.style.top = `${startTop}px`;
-                legendEl.style.bottom = 'auto';
-                legendEl.style.right = 'auto';
-                legendEl.classList.add('is-dragging');
-            }
-        } else if (fromBubble) {
-            // Si está fijada, un clic en la burbuja simplemente la abre
-            setBiomesLegendMinimized(false);
-        }
-    };
-
-    dragHandle.addEventListener('pointerdown', (e) => beginDrag(e, false));
-
-    if (bubbleEl) {
-        bubbleEl.addEventListener('pointerdown', (e) => beginDrag(e, true));
-        bubbleEl.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                setBiomesLegendMinimized(false);
-            }
-        });
-    }
-
-    // Redimensionado desde la esquina inferior derecha (dos líneas)
-    let isResizing = false;
-    let resizeStartX = 0;
-    let resizeStartY = 0;
-    let startW = 0;
-    let startH = 0;
-
-    if (resizer) {
-        resizer.addEventListener('pointerdown', (e) => {
-            if (e.button !== undefined && e.button !== 0) return;
-            e.preventDefault();
-            e.stopPropagation();
-
-            const areaRect = mapArea.getBoundingClientRect();
-            const legendRect = legendEl.getBoundingClientRect();
-
-            let startTopResize = legendRect.top - areaRect.top;
-            legendEl.dataset.resizeStartTop = String(startTopResize);
-            legendEl.style.left = `${legendRect.left - areaRect.left}px`;
-            legendEl.style.top = `${startTopResize}px`;
-            legendEl.style.bottom = 'auto';
-            legendEl.style.right = 'auto';
-
-            resizeStartX = e.clientX;
-            resizeStartY = e.clientY;
-            startW = legendRect.width;
-            startH = legendRect.height;
-            isResizing = true;
-        });
-    }
-
-    window.addEventListener('pointermove', (e) => {
-        if (isDragging) {
-            const dx = e.clientX - dragStartX;
-            const dy = e.clientY - dragStartY;
-            if (!didMoveDuringDrag) {
-                if (Math.hypot(dx, dy) < 5) return;
-                didMoveDuringDrag = true;
-                if (dragFromBubble) {
-                    const areaRect = mapArea.getBoundingClientRect();
-                    legendEl.classList.add('is-dragging');
-                    startLeft = Math.max(8, Math.min(areaRect.width - 52, (e.clientX - areaRect.left) - 22));
-                    startTop = Math.max(8, Math.min(areaRect.height - 52, (e.clientY - areaRect.top) - 22));
-                    dragStartX = e.clientX;
-                    dragStartY = e.clientY;
-                    legendEl.style.left = `${startLeft}px`;
-                    legendEl.style.top = `${startTop}px`;
-                    legendEl.style.right = 'auto';
-                    legendEl.style.bottom = 'auto';
-                    return;
-                }
-            }
-            const areaRect = mapArea.getBoundingClientRect();
-            const legendRect = legendEl.getBoundingClientRect();
-            const nextLeft = Math.max(8, Math.min(areaRect.width - legendRect.width - 8, startLeft + (e.clientX - dragStartX)));
-            const nextTop = Math.max(8, Math.min(areaRect.height - legendRect.height - 8, startTop + (e.clientY - dragStartY)));
-            legendEl.style.left = `${nextLeft}px`;
-            legendEl.style.top = `${nextTop}px`;
-        } else if (isResizing) {
-            const areaRect = mapArea.getBoundingClientRect();
-            const curLeft = parseFloat(legendEl.style.left) || 24;
-            const origTop = parseFloat(legendEl.dataset.resizeStartTop) || 24;
-            const maxW = Math.max(260, areaRect.width - curLeft - 12);
-            const maxH = Math.max(220, areaRect.height - 28);
-            const nextW = Math.max(240, Math.min(maxW, startW + (e.clientX - resizeStartX)));
-            const nextH = Math.max(175, Math.min(maxH, startH + (e.clientY - resizeStartY)));
-
-            const adjustedTop = Math.max(12, Math.min(origTop, areaRect.height - nextH - 12));
-            legendEl.style.top = `${adjustedTop}px`;
-            legendEl.style.width = `${nextW}px`;
-            legendEl.style.height = `${nextH}px`;
-        }
-    });
-
-    window.addEventListener('pointerup', () => {
-        if (isDragging) {
-            isDragging = false;
-            if (dragFromBubble && !didMoveDuringDrag) {
-                legendEl.classList.remove('is-dragging');
-                setBiomesLegendMinimized(false);
-            } else if (didMoveDuringDrag) {
-                // Medir antes de quitar is-dragging para conservar el ancho exacto del círculo
-                const areaRect = mapArea.getBoundingClientRect();
-                const legendRect = legendEl.getBoundingClientRect();
-                const centerX = (legendRect.left - areaRect.left) + (legendRect.width / 2);
-                if (centerX > areaRect.width / 2) {
-                    const rightPx = Math.max(8, Math.round(areaRect.right - legendRect.right));
-                    legendEl.style.right = `${rightPx}px`;
-                    legendEl.style.left = 'auto';
-                    legendEl.classList.add('anchor-right');
-                    legendEl.classList.remove('anchor-left');
-                } else {
-                    const leftPx = Math.max(8, Math.round(legendRect.left - areaRect.left));
-                    legendEl.style.left = `${leftPx}px`;
-                    legendEl.style.right = 'auto';
-                    legendEl.classList.add('anchor-left');
-                    legendEl.classList.remove('anchor-right');
-                }
-                legendEl.classList.remove('is-dragging');
-            } else {
-                legendEl.classList.remove('is-dragging');
-            }
-            dragFromBubble = false;
-        }
-        if (isResizing) {
-            isResizing = false;
-        }
-    });
-
-    updatePinUI();
 }
 
 /* Marcadores y geometrías en el mapa */
@@ -1277,7 +678,7 @@ function extractVideoID(url) {
     return (match && match[2].length === 11) ? match[2] : null;
 }
 
-function createMusicPinIcon(isActive = false, geomType = 'point') {
+function createMusicPinIcon(isActive = false, geomType = 'point', timelineKind = null) {
     let iconSvg = `
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
             <path d="M9 18V5l12-2v13"></path>
@@ -1286,10 +687,12 @@ function createMusicPinIcon(isActive = false, geomType = 'point') {
         </svg>
     `;
 
+    const tlClass = timelineKind ? ` pin-timeline-${timelineKind}` : '';
+
     return L.divIcon({
         className: 'custom-music-pin',
         html: `
-            <div class="music-pin-wrapper ${isActive ? 'active' : ''} ${geomType !== 'point' ? 'geom-' + geomType : ''}">
+            <div class="music-pin-wrapper ${isActive ? 'active' : ''} ${geomType !== 'point' ? 'geom-' + geomType : ''}${tlClass}">
                 <div class="music-pin-shadow"></div>
                 <div class="music-pin-body">
                     ${iconSvg}
@@ -1300,6 +703,13 @@ function createMusicPinIcon(isActive = false, geomType = 'point') {
         iconAnchor: [18, 36],
         popupAnchor: [0, -36]
     });
+}
+
+function getTimelineAccentHex(timelineKind) {
+    if (timelineKind === 'released') return '#10B981';
+    if (timelineKind === 'referenced') return '#F59E0B';
+    if (timelineKind === 'both') return '#EC4899';
+    return null;
 }
 
 function renderMapMarkers(songsToRender = null) {
@@ -1316,24 +726,29 @@ function renderMapMarkers(songsToRender = null) {
     approvedSongs.forEach(song => {
         const isSelected = (song.id === selectedSongId);
         const geomType = song.geomType || 'point';
+        const tlEval = timelineState.enabled ? evaluateSongTimelineMatch(song) : { matched: true, kind: null };
+        const timelineKind = tlEval.kind;
+        const tlHex = getTimelineAccentHex(timelineKind);
 
         // Dibuja la línea o polígono si la canción tiene geometría extendida
         if (song.coordinates && Array.isArray(song.coordinates) && song.coordinates.length > 1) {
             let shapeLayer = null;
+            const baseStroke = tlHex || (isSelected ? '#A29BFE' : '#6C5CE7');
+            const baseFill = tlHex || '#6C5CE7';
             if (geomType === 'line') {
                 shapeLayer = L.polyline(song.coordinates, {
-                    color: isSelected ? '#A29BFE' : '#6C5CE7',
+                    color: baseStroke,
                     weight: isSelected ? 5 : 3.5,
-                    opacity: 0.85,
+                    opacity: 0.88,
                     dashArray: '6, 6'
                 }).addTo(map);
             } else if (geomType === 'polygon' || geomType === 'area') {
                 const safePolyCoords = untanglePolygonCoordinates(song.coordinates);
                 shapeLayer = L.polygon(safePolyCoords, {
-                    color: isSelected ? '#A29BFE' : '#6C5CE7',
+                    color: baseStroke,
                     weight: isSelected ? 3 : 2,
-                    fillColor: '#6C5CE7',
-                    fillOpacity: isSelected ? 0.35 : 0.2
+                    fillColor: baseFill,
+                    fillOpacity: isSelected ? 0.35 : 0.22
                 }).addTo(map);
             }
 
@@ -1348,7 +763,7 @@ function renderMapMarkers(songsToRender = null) {
 
         // Marcador principal de la canción
         const marker = L.marker([song.lat, song.lng], {
-            icon: createMusicPinIcon(isSelected, geomType),
+            icon: createMusicPinIcon(isSelected, geomType, timelineKind),
             title: `${song.title} - ${song.artist}`
         }).addTo(map);
 
@@ -1361,17 +776,26 @@ function renderMapMarkers(songsToRender = null) {
             ? `<span class="admin-badge-geom" style="margin-bottom:0.3rem;"><i data-lucide="git-commit"></i> Línea / Río</span>`
             : (geomType === 'polygon' ? `<span class="admin-badge-geom" style="margin-bottom:0.3rem;"><i data-lucide="hexagon"></i> Territorio Delimitado</span>` : '');
 
+        let timelineBadgeHtml = '';
+        if (timelineKind) {
+            const modeTxt = timelineKind === 'both'
+                ? `${_tr('timeline_legend_both', 'Lanzada y referencia')}`
+                : (timelineKind === 'released'
+                    ? `${_tr('timeline_legend_released', 'Lanzada en')}: ${song.releaseYear || '?'}`
+                    : `${_tr('timeline_legend_referenced', 'Referencia el año')}: ${formatSongEpochLabel(song)}`);
+            timelineBadgeHtml = `<p style="font-size:0.76rem; color:${tlHex}; font-weight:700; margin-bottom:0.25rem;">${modeTxt}</p>`;
+        }
+
         const terrainHtml = song.terrain ? `<p style="font-size:0.8rem; color:#A29BFE; margin-bottom:0.2rem;"><strong>Relieve:</strong> ${song.terrain}</p>` : '';
-        const biomeHtml = song.biome ? `<p style="font-size:0.8rem; color:#10B981; margin-bottom:0.3rem;"><strong>Bioma:</strong> ${song.biome}</p>` : '';
 
         const popupContent = `
             <div class="popup-content">
                 ${embedHtml}
                 ${geomBadge}
+                ${timelineBadgeHtml}
                 <h3>${song.title}</h3>
                 <p><strong>Artista:</strong> ${song.artist}</p>
                 ${terrainHtml}
-                ${biomeHtml}
                 <p>${song.context}</p>
             </div>
         `;
@@ -1469,6 +893,7 @@ function calculateDistanceKm(lat1, lon1, lat2, lon2) {
 }
 
 function pointLocationOnMap(lat, lng, placeName) {
+    lastPointedCoords = { lat, lng, name: placeName || 'Punto seleccionado' };
     const localityNameEl = document.getElementById('locality-name');
     const localityLatEl = document.getElementById('map-locality-lat');
     const localityLngEl = document.getElementById('map-locality-lng');
@@ -1549,7 +974,7 @@ function renderLocalityAssociatedSongs(targetLat, targetLng) {
             <div class="locality-song-info">
                 <h4>${song.title}</h4>
                 <p class="locality-song-artist">${song.artist}</p>
-                <span class="locality-song-distance">${distLabel} &bull; ${song.terrain || song.biome || 'Relieve'}</span>
+                <span class="locality-song-distance">${distLabel} &bull; ${song.terrain || song.country || 'Relieve'}</span>
             </div>
             <button class="btn-locality-fly" title="Ver detalle de canción">
                 <i data-lucide="arrow-right"></i>
@@ -1577,76 +1002,13 @@ window.prefillContributionCoordinates = (lat, lng) => {
     if (titleInput) titleInput.focus();
 };
 
-/* Búsqueda y filtros de canciones */
+/* Búsqueda textual, filtros por categoría y normalización */
 
 const searchInput = document.getElementById('song-search-input');
 const searchClearBtn = document.getElementById('search-clear-btn');
 const suggestionsDropdown = document.getElementById('search-suggestions');
 const searchResultsStrip = document.getElementById('search-results-strip');
 const songDetailContainer = document.getElementById('song-detail-container');
-
-const BIOME_QUERY_KEYWORDS = {
-    tropical_moist_forest: ['selva', 'amazonia', 'amazonica', 'pluvisilva', 'bosque humedo', 'bosques humedos'],
-    tropical_dry_forest: ['bosque seco', 'bosques secos', 'chaco'],
-    tropical_conifer_forest: ['coniferas tropicales', 'bosque tropical de coniferas'],
-    temperate_broadleaf_forest: ['bosque templado', 'bosques templados', 'caducifolio', 'valdiviano'],
-    temperate_conifer_forest: ['coniferas', 'bosques templados de coniferas'],
-    boreal_taiga: ['taiga', 'boreal', 'siberia'],
-    tropical_savanna: ['sabana', 'sabanas', 'llanos'],
-    temperate_grassland: ['pampa', 'pradera', 'praderas', 'estepa', 'estepas', 'pastizal', 'patagonia'],
-    flooded_grasslands: ['humedal', 'humedales', 'estero', 'esteros', 'inundable', 'cienaga', 'cuenca'],
-    montane_grasslands: ['altiplano', 'puna', 'paramo', 'cordillera', 'montana', 'andino', 'andes'],
-    tundra: ['tundra', 'artico', 'artica', 'subantartica'],
-    mediterranean: ['mediterraneo', 'mediterranea', 'matorral', 'esclerofilo', 'valle central', 'secano'],
-    deserts_xeric: ['desierto', 'desiertos', 'atacama', 'sahara', 'xerico', 'arido'],
-    mangroves: ['manglar', 'manglares', 'estuarino'],
-    rock_and_ice: ['hielo', 'polar', 'glaciar', 'glaciares', 'antartida', 'groenlandia']
-};
-
-function detectBiomeIdsFromQuery(query) {
-    const keywords = extractQueryKeywords(query);
-    const detected = new Set();
-    if (keywords.length === 0) return detected;
-
-    keywords.forEach(token => {
-        if (token.length < 3) return;
-        Object.entries(BIOME_QUERY_KEYWORDS).forEach(([biomeId, kwList]) => {
-            if (kwList.some(kw => token.includes(kw) || (token.length >= 4 && kw.startsWith(token)))) {
-                detected.add(biomeId);
-            }
-        });
-
-        if (token.length >= 4) {
-            biomesCatalogList.forEach(item => {
-                const words = normalizeText(item.name).split(/[^a-z0-9]+/).filter(w => w.length >= 4);
-                if (words.some(w => w.startsWith(token) || token.includes(w))) {
-                    detected.add(item.id);
-                }
-            });
-        }
-    });
-
-    return detected;
-}
-
-function syncSearchBiomeHighlight() {
-    const nextIds = new Set();
-    const queryBiomes = detectBiomeIdsFromQuery(currentSearchQuery);
-
-    if (queryBiomes.size > 0) {
-        queryBiomes.forEach(id => nextIds.add(id));
-    }
-    if (activeCategoryFilters.biome) {
-        const exactCanonical = CANONICAL_BIOMES.find(b => normalizeText(b.name) === normalizeText(activeCategoryFilters.biome));
-        if (exactCanonical) {
-            nextIds.add(exactCanonical.id);
-        } else {
-            detectBiomeIdsFromQuery(activeCategoryFilters.biome).forEach(id => nextIds.add(id));
-        }
-    }
-    searchHighlightedBiomeIds = nextIds;
-    syncBiomesLayerVisibility();
-}
 
 function normalizeText(str) {
     return String(str || '')
@@ -1660,7 +1022,7 @@ function buildSongSearchHaystack(song) {
     return normalizeText(
         `${song.title || ''} ${song.artist || ''} ${song.genre || ''} ${song.subgenre || ''} ` +
         `${song.country || ''} ${song.climate || ''} ${song.language || ''} ${song.releaseYear || ''} ` +
-        `${song.locality || ''} ${song.terrain || ''} ${song.biome || ''} ${tagsStr} ` +
+        `${song.locality || ''} ${song.terrain || ''} ${tagsStr} ` +
         `${song.context || ''} ${song.pedagogicalUse || ''} ${song.lyrics || ''}`
     );
 }
@@ -1747,9 +1109,6 @@ function getActiveTagPredicates(song) {
     if (activeCategoryFilters.artist) {
         preds.push(normalizeText(song.artist) === normalizeText(activeCategoryFilters.artist));
     }
-    if (activeCategoryFilters.biome) {
-        preds.push(normalizeText(resolveSongCanonicalBiome(song)) === normalizeText(activeCategoryFilters.biome));
-    }
     if (activeCategoryFilters.country) {
         const songCountries = extractSongCountries(song).map(c => normalizeText(c));
         preds.push(songCountries.includes(normalizeText(activeCategoryFilters.country)));
@@ -1761,6 +1120,16 @@ function getActiveTagPredicates(song) {
         const canonicalLang = normalizeCanonicalLanguage(song);
         preds.push(normalizeText(canonicalLang) === normalizeText(activeCategoryFilters.language));
     }
+    const songCodes = Array.isArray(song.tagCodes) ? song.tagCodes : [];
+    ['rel_eje1', 'rel_eje2', 'rel_eje3', 'rel_eje5'].forEach(key => {
+        if (activeCategoryFilters[key]) {
+            preds.push(songCodes.includes(activeCategoryFilters[key]));
+        }
+    });
+    if (activeCategoryFilters.rel_contrast) {
+        const summary = song.livedContrastSummary || {};
+        preds.push(Number(summary[activeCategoryFilters.rel_contrast] || 0) > 0);
+    }
     return preds;
 }
 
@@ -1770,11 +1139,28 @@ function songMatchesLogicalTagFilters(song) {
     return preds.every(Boolean);
 }
 
+function songMatchesRadiusFilter(song) {
+    if (!activeSearchRadiusKm || !lastPointedCoords) return true;
+    const pts = [];
+    if (Number.isFinite(Number(song.lat)) && Number.isFinite(Number(song.lng))) {
+        pts.push([Number(song.lat), Number(song.lng)]);
+    }
+    if (Array.isArray(song.coordinates)) {
+        song.coordinates.forEach(p => {
+            if (Array.isArray(p) && p.length >= 2 && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1]))) {
+                pts.push([Number(p[0]), Number(p[1])]);
+            }
+        });
+    }
+    return pts.some(([pLat, pLng]) => calculateDistanceKm(lastPointedCoords.lat, lastPointedCoords.lng, pLat, pLng) <= activeSearchRadiusKm);
+}
+
 function getFilteredApprovedSongs() {
     const approved = songsDatabase.filter(s => s.status === 'approved');
     const filtered = approved.filter(song =>
         songMatchesLogicalTagFilters(song) &&
-        songMatchesDateRange(song) &&
+        (timelineState.enabled ? songMatchesTimeline(song) : songMatchesDateRange(song)) &&
+        songMatchesRadiusFilter(song) &&
         songMatchesQuery(song, currentSearchQuery)
     );
 
@@ -1935,24 +1321,6 @@ const CANONICAL_GENRES = [
     'Fusión / Música del Mundo'
 ];
 
-const CANONICAL_BIOMES = [
-    { id: 'tropical_moist_forest', name: 'Selvas y Bosques Húmedos Tropicales' },
-    { id: 'tropical_dry_forest', name: 'Bosques Secos Tropicales y Subtropicales' },
-    { id: 'tropical_conifer_forest', name: 'Bosques Tropicales de Coníferas' },
-    { id: 'temperate_broadleaf_forest', name: 'Bosques Templados Caducifolios y Mixtos' },
-    { id: 'temperate_conifer_forest', name: 'Bosques Templados de Coníferas' },
-    { id: 'boreal_taiga', name: 'Bosques Boreales y Taiga' },
-    { id: 'tropical_savanna', name: 'Sabanas y Pastizales Tropicales' },
-    { id: 'temperate_grassland', name: 'Praderas, Pampas y Estepas Templadas' },
-    { id: 'flooded_grasslands', name: 'Humedales, Esteros y Pastizales Inundables' },
-    { id: 'montane_grasslands', name: 'Praderas, Páramos y Altiplanos de Montaña' },
-    { id: 'tundra', name: 'Tundra Ártica y Subantártica' },
-    { id: 'mediterranean', name: 'Bosques y Matorrales Mediterráneos' },
-    { id: 'deserts_xeric', name: 'Desiertos y Matorrales Xéricos' },
-    { id: 'mangroves', name: 'Manglares y Litorales Estuarinos' },
-    { id: 'rock_and_ice', name: 'Hielo Polar, Glaciares y Alta Roca' }
-];
-
 const CANONICAL_CLIMATES = [
     'Tropical Húmedo',
     'Tropical Seco / Insular',
@@ -2023,36 +1391,6 @@ function normalizeCanonicalClimate(rawClimate) {
     return 'Templado / Oceánico';
 }
 
-function resolveSongCanonicalBiome(song) {
-    const raw = String((song && song.biome) || '').trim();
-    if (!raw) return '';
-    const exact = CANONICAL_BIOMES.find(b => normalizeText(b.name) === normalizeText(raw));
-    if (exact) return exact.name;
-
-    const n = normalizeText(raw);
-    if (n.includes('manglar') || n.includes('estuar')) return 'Manglares y Litorales Estuarinos';
-    if (n.includes('cienaga') || n.includes('humedal') || n.includes('estero') || n.includes('inundable')) return 'Humedales, Esteros y Pastizales Inundables';
-    if (n.includes('puna') || n.includes('altiplano') || n.includes('paramo') || n.includes('prepuna') || n.includes('cordillera') || n.includes('montana')) return 'Praderas, Páramos y Altiplanos de Montaña';
-    if (n.includes('desierto') || n.includes('atacama') || n.includes('xerico') || n.includes('arido')) return 'Desiertos y Matorrales Xéricos';
-    if (n.includes('esclerofilo') || n.includes('mediterr') || n.includes('valle central')) return 'Bosques y Matorrales Mediterráneos';
-    if (n.includes('selva') || n.includes('amazon') || n.includes('paranaense') || n.includes('pluvisilva') || n.includes('bosque humedo')) return 'Selvas y Bosques Húmedos Tropicales';
-    if (n.includes('bosque seco') || n.includes('chaco') || n.includes('estacional')) return 'Bosques Secos Tropicales y Subtropicales';
-    if (n.includes('pampa') || n.includes('estepa') || n.includes('pradera') || n.includes('patagon')) return 'Praderas, Pampas y Estepas Templadas';
-    if (n.includes('sabana') || n.includes('llanos')) return 'Sabanas y Pastizales Tropicales';
-    if (n.includes('templado') && n.includes('conifer')) return 'Bosques Templados de Coníferas';
-    if (n.includes('templado') || n.includes('valdiviano') || n.includes('austral')) return 'Bosques Templados Caducifolios y Mixtos';
-    if (n.includes('taiga') || n.includes('boreal')) return 'Bosques Boreales y Taiga';
-    if (n.includes('tundra')) return 'Tundra Ártica y Subantártica';
-    if (n.includes('hielo') || n.includes('polar') || n.includes('glaciar')) return 'Hielo Polar, Glaciares y Alta Roca';
-
-    const matchedIds = [...detectBiomeIdsFromQuery(raw)];
-    if (matchedIds.length > 0) {
-        const byId = CANONICAL_BIOMES.find(b => b.id === matchedIds[0]);
-        if (byId) return byId.name;
-    }
-    return raw;
-}
-
 function normalizeCanonicalLanguage(song) {
     const raw = String((song && song.language) || resolveSongLanguage(song).explicitLabel || '').trim();
     if (!raw) return '';
@@ -2080,13 +1418,6 @@ const FILTER_DROPDOWN_CONFIG = {
         allLabel: 'Todos los géneros',
         closedList: CANONICAL_GENRES,
         getter: (s) => normalizeCanonicalGenre(s.genre)
-    },
-    biome: {
-        label: 'Bioma',
-        title: 'Filtrar por Bioma (WWF)',
-        allLabel: 'Todos los biomas',
-        closedList: CANONICAL_BIOMES.map(b => b.name),
-        getter: (s) => resolveSongCanonicalBiome(s)
     },
     subgenre: {
         label: 'Subgénero',
@@ -2124,6 +1455,40 @@ const FILTER_DROPDOWN_CONFIG = {
         allLabel: 'Todos los idiomas',
         closedList: CANONICAL_LANGUAGES,
         getter: (s) => normalizeCanonicalLanguage(s)
+    },
+    rel_eje1: {
+        label: 'Relación',
+        title: 'Eje 1 · Tipo de relación con el lugar',
+        allLabel: 'Todas las relaciones',
+        isTaxonomyCode: true,
+        axisKey: 'eje1_relacion'
+    },
+    rel_eje2: {
+        label: 'Mirada',
+        title: 'Eje 2c · Mirada temporal',
+        allLabel: 'Todas las miradas',
+        isTaxonomyCode: true,
+        axisKey: 'eje2_mirada'
+    },
+    rel_eje3: {
+        label: 'Escala',
+        title: 'Eje 3 · Escala territorial',
+        allLabel: 'Todas las escalas',
+        isTaxonomyCode: true,
+        axisKey: 'eje3_escala'
+    },
+    rel_eje5: {
+        label: 'Paisaje',
+        title: 'Eje 5 · Paisajes de interiorización',
+        allLabel: 'Todos los paisajes',
+        isTaxonomyCode: true,
+        axisKey: 'eje5_paisaje'
+    },
+    rel_contrast: {
+        label: 'Contraste',
+        title: 'Eje 4b · Contraste con lugares vividos (agregado)',
+        allLabel: 'Todos los contrastes',
+        isContrastFilter: true
     }
 };
 
@@ -2147,8 +1512,35 @@ function escapeHtmlAttr(str) {
 
 function getCategoryOptionsWithCounts(catKey) {
     const cfg = FILTER_DROPDOWN_CONFIG[catKey];
-    if (!cfg || (!cfg.getter && !cfg.multiGetter)) return [];
+    if (!cfg) return [];
     const approved = songsDatabase.filter(s => s.status === 'approved');
+
+    if (cfg.isTaxonomyCode) {
+        const axisTags = [
+            ...((window.taxonomyAxes && window.taxonomyAxes[cfg.axisKey]) || []),
+            ...(cfg.axisKey === 'eje5_paisaje' && window.taxonomyAxes && window.taxonomyAxes.eje5_tono ? window.taxonomyAxes.eje5_tono : [])
+        ];
+        return axisTags.map(t => {
+            const count = approved.filter(s => Array.isArray(s.tagCodes) && s.tagCodes.includes(t.code)).length;
+            const label = typeof window.getLocalizedTagLabel === 'function' ? window.getLocalizedTagLabel(t) : t.labelEs;
+            return { value: t.code, label, count };
+        });
+    }
+
+    if (cfg.isContrastFilter) {
+        const items = [
+            { value: 'SIMILAR', label: 'Se parece a lugares vividos' },
+            { value: 'CONTRASTA', label: 'Contrasta con lugares vividos' },
+            { value: 'AMBAS', label: 'Ambas (parece y contrasta)' }
+        ];
+        return items.map(it => ({
+            value: it.value,
+            label: it.label,
+            count: approved.filter(s => Number((s.livedContrastSummary && s.livedContrastSummary[it.value]) || 0) > 0).length
+        }));
+    }
+
+    if (!cfg.getter && !cfg.multiGetter) return [];
     const counts = new Map();
 
     if (Array.isArray(cfg.closedList)) {
@@ -2351,6 +1743,7 @@ function renderFilterPopoverContent(catKey) {
         const optionsHtml = options.map(opt => {
             const selected = normalizeText(currentVal) === normalizeText(opt.value);
             const isZero = opt.count === 0;
+            const displayLabel = opt.label || opt.value;
             let prefix = '';
             if (isZero && hasPopulated && hasEmpty && !dividerInserted) {
                 dividerInserted = true;
@@ -2358,7 +1751,7 @@ function renderFilterPopoverContent(catKey) {
             }
             return `${prefix}
                 <button type="button" class="filter-popover-option ${selected ? 'is-selected' : ''} ${isZero ? 'is-zero' : ''}" data-opt-val="${escapeHtmlAttr(opt.value)}">
-                    <span class="filter-option-text">${opt.value}</span>
+                    <span class="filter-option-text">${displayLabel}</span>
                     <span class="filter-option-right">
                         <span class="filter-option-count">${opt.count}</span>
                         ${selected ? '<i data-lucide="check" class="filter-option-check"></i>' : ''}
@@ -2378,9 +1771,6 @@ function renderFilterPopoverContent(catKey) {
             btn.addEventListener('click', () => {
                 const val = btn.getAttribute('data-opt-val') || '';
                 activeCategoryFilters[catKey] = val;
-                if (catKey === 'biome') {
-                    activeBiomeHighlightIds.clear();
-                }
                 closeFilterPopover();
                 updateAdvancedFiltersBadgeAndChips();
                 applyActiveSearchFilters({ fitOverview: true });
@@ -2414,11 +1804,36 @@ function openFilterPopover(catKey, triggerBtn) {
     positionFilterPopover(triggerBtn);
 }
 
+function resolveFilterDisplayValue(catKey, val) {
+    const cfg = FILTER_DROPDOWN_CONFIG[catKey];
+    if (!cfg || !val) return val;
+    if (cfg.isTaxonomyCode && typeof window.getLocalizedTagLabel === 'function') {
+        return window.getLocalizedTagLabel(val);
+    }
+    if (cfg.isContrastFilter) {
+        const labels = { SIMILAR: 'Se parece', CONTRASTA: 'Contrasta', AMBAS: 'Ambas' };
+        return labels[val] || val;
+    }
+    return val;
+}
+
+function _tr(key, fallback, vars = null) {
+    if (typeof window.t === 'function') return window.t(key, vars);
+    return fallback;
+}
+
+function getFilterLabel(catKey, cfg) {
+    const mapKey = `filter_${catKey}`;
+    const translated = _tr(mapKey, '');
+    return (translated && translated !== mapKey) ? translated : (cfg ? cfg.label : catKey);
+}
+
 function updateFilterTriggersUI() {
     document.querySelectorAll('.filter-dropdown-trigger[data-filter-cat]').forEach(btn => {
         const cat = btn.getAttribute('data-filter-cat');
         const cfg = FILTER_DROPDOWN_CONFIG[cat];
         if (!cfg) return;
+        const cfgLabel = getFilterLabel(cat, cfg);
         const labelEl = btn.querySelector('.filter-trigger-label');
 
         if (cat === 'year') {
@@ -2426,18 +1841,19 @@ function updateFilterTriggersUI() {
             const isActive = Boolean(yearLabel);
             btn.classList.toggle('is-active', isActive);
             if (labelEl) {
-                labelEl.textContent = isActive ? `Año: ${yearLabel}` : cfg.label;
+                labelEl.textContent = isActive ? `${cfgLabel}: ${yearLabel}` : cfgLabel;
             }
-            btn.title = isActive ? `Filtro activo — Año: ${yearLabel}` : cfg.title;
+            btn.title = isActive ? `${cfgLabel}: ${yearLabel}` : cfg.title;
         } else {
             const val = activeCategoryFilters[cat] || '';
+            const displayVal = resolveFilterDisplayValue(cat, val);
             const isActive = Boolean(val);
             btn.classList.toggle('is-active', isActive);
             if (labelEl) {
-                const shortVal = val.length > 16 ? `${val.slice(0, 15)}…` : val;
-                labelEl.textContent = isActive ? `${cfg.label}: ${shortVal}` : cfg.label;
+                const shortVal = displayVal.length > 16 ? `${displayVal.slice(0, 15)}…` : displayVal;
+                labelEl.textContent = isActive ? `${cfgLabel}: ${shortVal}` : cfgLabel;
             }
-            btn.title = isActive ? `Filtro activo — ${cfg.label}: ${val}` : cfg.title;
+            btn.title = isActive ? `${cfgLabel}: ${displayVal}` : cfg.title;
         }
     });
 }
@@ -2457,13 +1873,17 @@ function updateAdvancedFiltersBadgeAndChips() {
 
     Object.entries(activeCategoryFilters).forEach(([key, val]) => {
         if (val && FILTER_DROPDOWN_CONFIG[key]) {
-            chips.push({ key, label: `${FILTER_DROPDOWN_CONFIG[key].label}: ${val}` });
+            const displayVal = resolveFilterDisplayValue(key, val);
+            chips.push({ key, label: `${FILTER_DROPDOWN_CONFIG[key].label}: ${displayVal}` });
         }
     });
 
     const yearLabel = formatActiveYearLabel();
     if (yearLabel) {
         chips.push({ key: 'year', label: `Año: ${yearLabel}` });
+    }
+    if (activeSearchRadiusKm) {
+        chips.push({ key: 'radius', label: `Radio: ${activeSearchRadiusKm} km` });
     }
 
     if (chipsBar) {
@@ -2490,6 +1910,10 @@ function updateAdvancedFiltersBadgeAndChips() {
                         activeYearFrom = null;
                         activeYearTo = null;
                         activeYearUnknownOnly = false;
+                    } else if (k === 'radius') {
+                        activeSearchRadiusKm = null;
+                        const radSel = document.getElementById('search-radius-km');
+                        if (radSel) radSel.value = '';
                     } else if (k in activeCategoryFilters) {
                         activeCategoryFilters[k] = '';
                     }
@@ -2501,11 +1925,13 @@ function updateAdvancedFiltersBadgeAndChips() {
             const clearAllBtn = document.getElementById('btn-clear-all-filter-chips');
             if (clearAllBtn) {
                 clearAllBtn.addEventListener('click', () => {
-                    activeCategoryFilters = { genre: '', subgenre: '', artist: '', biome: '', country: '', climate: '', language: '' };
+                    activeCategoryFilters = createEmptyCategoryFilters();
                     activeYearFrom = null;
                     activeYearTo = null;
                     activeYearUnknownOnly = false;
-                    activeBiomeHighlightIds.clear();
+                    activeSearchRadiusKm = null;
+                    const radSel = document.getElementById('search-radius-km');
+                    if (radSel) radSel.value = '';
                     closeFilterPopover();
                     updateAdvancedFiltersBadgeAndChips();
                     applyActiveSearchFilters({ fitOverview: true });
@@ -2528,13 +1954,9 @@ window.applyCategoryTagFilter = function (category, value) {
         let normalizedVal = value;
         if (category === 'genre') normalizedVal = normalizeCanonicalGenre(value);
         else if (category === 'climate') normalizedVal = normalizeCanonicalClimate(value);
-        else if (category === 'biome') normalizedVal = resolveSongCanonicalBiome({ biome: value });
         else if (category === 'country') normalizedVal = extractSongCountries({ country: value })[0] || value;
 
         activeCategoryFilters[category] = normalizedVal;
-        if (category === 'biome') {
-            activeBiomeHighlightIds.clear();
-        }
     }
 
     closeFilterPopover();
@@ -2587,6 +2009,16 @@ function initAdvancedFiltersUI() {
         if (activeBtn) positionFilterPopover(activeBtn);
     });
 
+    const radiusSelect = document.getElementById('search-radius-km');
+    if (radiusSelect) {
+        radiusSelect.addEventListener('change', () => {
+            const val = radiusSelect.value.trim();
+            activeSearchRadiusKm = val ? Number(val) : null;
+            updateAdvancedFiltersBadgeAndChips();
+            applyActiveSearchFilters({ fitOverview: true });
+        });
+    }
+
     populateAdvancedFilterOptions();
     updateAdvancedFiltersBadgeAndChips();
 }
@@ -2609,13 +2041,11 @@ window.applyFilterToSearch = function (tagOrQuery) {
 
     if (!tagOrQuery || tagOrQuery === 'all') {
         clearSearchQueryUI();
-        activeBiomeHighlightIds.clear();
     } else {
         currentSearchQuery = tagOrQuery;
         searchInput.value = tagOrQuery;
         if (searchClearBtn) searchClearBtn.classList.remove('hidden');
         hideSuggestions();
-        activeBiomeHighlightIds.clear();
     }
 
     applyActiveSearchFilters({ fitOverview: true });
@@ -2623,11 +2053,13 @@ window.applyFilterToSearch = function (tagOrQuery) {
 };
 
 window.resetSearchFilters = function () {
-    activeBiomeHighlightIds.clear();
-    activeCategoryFilters = { genre: '', subgenre: '', artist: '', biome: '', country: '', climate: '', language: '' };
+    activeCategoryFilters = createEmptyCategoryFilters();
     activeYearFrom = null;
     activeYearTo = null;
     activeYearUnknownOnly = false;
+    activeSearchRadiusKm = null;
+    const radSel = document.getElementById('search-radius-km');
+    if (radSel) radSel.value = '';
 
     closeFilterPopover();
     clearSearchQueryUI();
@@ -2659,12 +2091,12 @@ function renderSearchResultsStrip(matches) {
 
     const overviewBtnHtml = `
         <button type="button" class="btn-overview-map" id="btn-map-overview" onclick="zoomOutToOverview()" title="Ajustar mapa al cuadro de área que incluye todas las canciones visibles">
-            <i data-lucide="maximize-2"></i> Ajustar
+            <i data-lucide="maximize-2"></i> ${_tr('btn_fit_overview', 'Ajustar')}
         </button>
     `;
 
     const resetBtnHtml = isFiltered
-        ? `<button type="button" class="btn-reset-filter" onclick="resetSearchFilters()">Ver todas</button>`
+        ? `<button type="button" class="btn-reset-filter" onclick="resetSearchFilters()">${_tr('btn_clear_filters', 'Limpiar')}</button>`
         : '';
 
     let listHtml = '';
@@ -2673,13 +2105,13 @@ function renderSearchResultsStrip(matches) {
             <div class="search-results-list">
                 ${matches.map(song => {
                     const isActive = song.id === selectedSongId;
-                    const geomLabel = song.geomType === 'line' ? 'Línea' : (song.geomType === 'polygon' ? 'Área' : 'Punto');
+                    const geomLabel = song.geomType === 'line' ? _tr('geom_line', 'Línea') : (song.geomType === 'polygon' ? _tr('geom_polygon', 'Área') : _tr('geom_point', 'Punto'));
                     const yearTag = song.releaseYear ? ` (${song.releaseYear})` : '';
                     return `
                         <button type="button" class="search-result-item ${isActive ? 'active' : ''}" data-song-id="${song.id}">
                             <div class="search-result-meta">
                                 <div class="search-result-title">${song.title}${yearTag}</div>
-                                <div class="search-result-sub">${song.artist} &bull; ${song.genre || song.biome || song.terrain || 'América Latina'}</div>
+                                <div class="search-result-sub">${song.artist} &bull; ${song.genre || song.terrain || song.country || 'América Latina'}</div>
                             </div>
                             <span class="search-result-badge">${geomLabel}</span>
                         </button>
@@ -2799,8 +2231,11 @@ function renderSelectSongPrompt(count) {
 function applyActiveSearchFilters({ fitOverview = false } = {}) {
     const matches = getFilteredApprovedSongs();
 
-    syncSearchBiomeHighlight();
     renderMapMarkers(matches);
+
+    if (typeof refreshTimelineStatusUI === 'function') {
+        refreshTimelineStatusUI(matches.length);
+    }
 
     if (fitOverview) {
         fitMapToOverview(matches);
@@ -2836,7 +2271,6 @@ function initSearchFeature() {
         if (searchClearBtn) {
             searchClearBtn.classList.toggle('hidden', currentSearchQuery === '');
         }
-        activeBiomeHighlightIds.clear();
         renderSuggestions(currentSearchQuery);
         applyActiveSearchFilters({ fitOverview: false });
     });
@@ -2883,7 +2317,7 @@ function renderSuggestions(query) {
                 item.innerHTML = `
                     <div class="suggestion-info">
                         <h4>${song.title}</h4>
-                        <p>${song.artist} &bull; ${song.locality || song.biome || 'América Latina'}</p>
+                        <p>${song.artist} &bull; ${song.locality || song.country || 'América Latina'}</p>
                     </div>
                     <span class="fuzzy-reason-tag">${reason}</span>
                 `;
@@ -2935,15 +2369,16 @@ function selectSong(song, shouldFlyTo = true, openSongPanel = true, { pushHistor
     // Si se selecciona una canción que no estaba visible por un filtro activo (ej. desde Explorador del Mapa o sugerencia difusa),
     // aseguramos que su marcador exista en el mapa restableciendo filtros incompatibles.
     if (map && !markersMap.has(song.id)) {
-        activeBiomeHighlightIds.clear();
-        activeCategoryFilters = { genre: '', subgenre: '', artist: '', biome: '', country: '', climate: '', language: '' };
+        activeCategoryFilters = createEmptyCategoryFilters();
         activeYearFrom = null;
         activeYearTo = null;
         activeYearUnknownOnly = false;
+        activeSearchRadiusKm = null;
+        const radSel = document.getElementById('search-radius-km');
+        if (radSel) radSel.value = '';
         closeFilterPopover();
         clearSearchQueryUI();
         updateAdvancedFiltersBadgeAndChips();
-        syncSearchBiomeHighlight();
         const allApproved = getFilteredApprovedSongs();
         renderMapMarkers(allApproved);
         renderSearchResultsStrip(allApproved);
@@ -2979,40 +2414,75 @@ function selectSong(song, shouldFlyTo = true, openSongPanel = true, { pushHistor
         geomBadgeHtml = `<span class="admin-badge-geom"><i data-lucide="map-pin"></i> Ubicación Puntual</span>`;
     }
 
-    // Etiqueta de bioma
-    const biomeHtml = song.biome
-        ? `<span class="badge-biome"><i data-lucide="trees"></i> ${song.biome}</span>`
-        : '';
-
-    // Clasificación de etiquetas (Género, Subgénero, Artista, Bioma, País, Clima, Idioma, Año)
+    // Clasificación de etiquetas (localizadas en los 8 idiomas)
     const escAttr = (val) => String(val || '').replace(/'/g, "\\'");
     const songLangInfo = resolveSongLanguage(song);
     const classifiedChips = [];
-    if (song.genre) classifiedChips.push(`<span class="classified-tag tag-cat-genre" onclick="applyCategoryTagFilter('genre','${escAttr(song.genre)}')" title="Filtrar por género"><strong>Género:</strong> ${song.genre}</span>`);
-    if (song.subgenre) classifiedChips.push(`<span class="classified-tag tag-cat-subgenre" onclick="applyCategoryTagFilter('subgenre','${escAttr(song.subgenre)}')" title="Filtrar por subgénero"><strong>Subgénero:</strong> ${song.subgenre}</span>`);
-    if (song.artist) classifiedChips.push(`<span class="classified-tag tag-cat-artist" onclick="applyCategoryTagFilter('artist','${escAttr(song.artist)}')" title="Filtrar por artista"><strong>Artista:</strong> ${song.artist}</span>`);
-    if (song.biome) classifiedChips.push(`<span class="classified-tag tag-cat-biome" onclick="applyCategoryTagFilter('biome','${escAttr(song.biome)}')" title="Filtrar por bioma"><strong>Bioma:</strong> ${song.biome}</span>`);
-    if (song.country) classifiedChips.push(`<span class="classified-tag tag-cat-country" onclick="applyCategoryTagFilter('country','${escAttr(song.country)}')" title="Filtrar por país"><strong>País:</strong> ${song.country}</span>`);
-    if (song.climate) classifiedChips.push(`<span class="classified-tag tag-cat-climate" onclick="applyCategoryTagFilter('climate','${escAttr(song.climate)}')" title="Filtrar por clima"><strong>Clima:</strong> ${song.climate}</span>`);
-    if (songLangInfo.explicitLabel) classifiedChips.push(`<span class="classified-tag tag-cat-language" onclick="applyCategoryTagFilter('language','${escAttr(songLangInfo.explicitLabel)}')" title="Filtrar por idioma"><strong>Idioma:</strong> ${songLangInfo.explicitLabel}</span>`);
-    if (song.releaseYear) classifiedChips.push(`<span class="classified-tag tag-cat-year" onclick="applyCategoryTagFilter('year','${song.releaseYear}')" title="Filtrar por año"><strong>Año:</strong> ${song.releaseYear}</span>`);
+    if (song.genre) classifiedChips.push(`<span class="classified-tag tag-cat-genre" onclick="applyCategoryTagFilter('genre','${escAttr(song.genre)}')" title="${_tr('card_genre', 'Género')}"><strong>${_tr('card_genre', 'Género')}:</strong> ${song.genre}</span>`);
+    if (song.subgenre) classifiedChips.push(`<span class="classified-tag tag-cat-subgenre" onclick="applyCategoryTagFilter('subgenre','${escAttr(song.subgenre)}')" title="${_tr('card_subgenre', 'Subgénero')}"><strong>${_tr('card_subgenre', 'Subgénero')}:</strong> ${song.subgenre}</span>`);
+    if (song.artist) classifiedChips.push(`<span class="classified-tag tag-cat-artist" onclick="applyCategoryTagFilter('artist','${escAttr(song.artist)}')" title="${_tr('card_artist', 'Artista')}"><strong>${_tr('card_artist', 'Artista')}:</strong> ${song.artist}</span>`);
+    if (song.country) classifiedChips.push(`<span class="classified-tag tag-cat-country" onclick="applyCategoryTagFilter('country','${escAttr(song.country)}')" title="${_tr('card_country', 'País')}"><strong>${_tr('card_country', 'País')}:</strong> ${song.country}</span>`);
+    if (song.climate) classifiedChips.push(`<span class="classified-tag tag-cat-climate" onclick="applyCategoryTagFilter('climate','${escAttr(song.climate)}')" title="${_tr('card_climate', 'Clima')}"><strong>${_tr('card_climate', 'Clima')}:</strong> ${song.climate}</span>`);
+    if (songLangInfo.explicitLabel) classifiedChips.push(`<span class="classified-tag tag-cat-language" onclick="applyCategoryTagFilter('language','${escAttr(songLangInfo.explicitLabel)}')" title="${_tr('card_language', 'Idioma')}"><strong>${_tr('card_language', 'Idioma')}:</strong> ${songLangInfo.explicitLabel}</span>`);
+    if (song.releaseYear) classifiedChips.push(`<span class="classified-tag tag-cat-year" onclick="applyCategoryTagFilter('year','${song.releaseYear}')" title="${_tr('card_year', 'Año')}"><strong>${_tr('card_year', 'Año')}:</strong> ${song.releaseYear}</span>`);
+    if (song.epochStart || song.epochEnd) {
+        const epText = song.epochStart && song.epochEnd ? `${song.epochStart}–${song.epochEnd}` : (song.epochStart || song.epochEnd);
+        classifiedChips.push(`<span class="classified-tag"><strong>${_tr('card_epoch', 'Época descrita')}:</strong> ${epText}</span>`);
+    }
+
+    // Ejes relacionales de Ulises (localizados en los 8 idiomas)
+    const relAxes = song.axes || {};
+    const axisLabelsMap = [
+        ['eje1_relacion', 'rel_eje1', _tr('card_rel', 'Relación')],
+        ['eje2_mirada', 'rel_eje2', _tr('card_time', 'Mirada')],
+        ['eje3_escala', 'rel_eje3', _tr('card_scale', 'Escala')],
+        ['eje5_paisaje', 'rel_eje5', _tr('card_landscape', 'Paisaje')],
+        ['eje5_tono', 'rel_eje5', _tr('card_tone', 'Tono')]
+    ];
+    axisLabelsMap.forEach(([axisKey, filterKey, prefix]) => {
+        const list = Array.isArray(relAxes[axisKey]) ? relAxes[axisKey] : [];
+        list.forEach(t => {
+            const lbl = typeof window.getLocalizedTagLabel === 'function' ? window.getLocalizedTagLabel(t) : (t.labelEs || t.code);
+            classifiedChips.push(`<span class="classified-tag tag-cat-axis" onclick="applyCategoryTagFilter('${filterKey}','${escAttr(t.code)}')" title="${prefix}"><strong>${prefix}:</strong> ${lbl}</span>`);
+        });
+    });
+
+    const contrastSum = song.livedContrastSummary || {};
+    if (Number(contrastSum.total || 0) > 0) {
+        const cParts = [];
+        if (contrastSum.SIMILAR) cParts.push(`${contrastSum.SIMILAR} similar`);
+        if (contrastSum.CONTRASTA) cParts.push(`${contrastSum.CONTRASTA} contrasta`);
+        if (contrastSum.AMBAS) cParts.push(`${contrastSum.AMBAS} ambas`);
+        classifiedChips.push(`<span class="classified-tag tag-cat-contrast" title="Estadística agregada (datos privados protegidos)"><strong>${_tr('card_lived', 'Lugares vividos')}:</strong> ${cParts.join(' · ')}</span>`);
+    }
 
     const classifiedHtml = classifiedChips.length > 0
         ? `<div class="classified-tags-grid">${classifiedChips.join('')}</div>`
         : '';
 
-    // Etiquetas de la canción
-    let tagsList = Array.isArray(song.tags) ? song.tags : (song.tags ? song.tags.split(',') : []);
-    const tagsHtml = tagsList.length > 0
-        ? `<div class="tags-container">
-            ${tagsList.map(t => `<span class="tag-pill" onclick="applyFilterToSearch('${escAttr(t.trim())}')">#${t.trim()}</span>`).join('')}
-           </div>`
-        : '';
+    // Etiquetas de la canción (prioriza códigos localizados al idioma actual)
+    const relCodes = Array.isArray(song.tagCodes) ? song.tagCodes : [];
+    let tagsHtml = '';
+    if (relCodes.length > 0 && typeof window.getLocalizedTagLabel === 'function') {
+        tagsHtml = `<div class="tags-container">
+            ${relCodes.map(c => {
+                const lbl = window.getLocalizedTagLabel(c);
+                return `<span class="tag-pill" onclick="applyFilterToSearch('${escAttr(lbl)}')">#${lbl}</span>`;
+            }).join('')}
+        </div>`;
+    } else {
+        let tagsList = Array.isArray(song.tags) ? song.tags : (song.tags ? song.tags.split(',') : []);
+        if (tagsList.length > 0) {
+            tagsHtml = `<div class="tags-container">
+                ${tagsList.map(t => `<span class="tag-pill" onclick="applyFilterToSearch('${escAttr(t.trim())}')">#${t.trim()}</span>`).join('')}
+               </div>`;
+        }
+    }
 
     // Utilidad pedagógica
     const pedagogicalHtml = song.pedagogicalUse
         ? `<div class="admin-pedagogical-box">
-             <strong>Utilidad Pedagógica:</strong> ${song.pedagogicalUse}
+             <strong>${_tr('card_pedagogy', 'Utilidad Pedagógica')}:</strong> ${song.pedagogicalUse}
            </div>`
         : '';
 
@@ -3024,10 +2494,10 @@ function selectSong(song, shouldFlyTo = true, openSongPanel = true, { pushHistor
         railSongSubnav.classList.remove('hidden');
     }
     if (songRailTooltip) {
-        songRailTooltip.textContent = `Ficha: ${song.title}`;
+        songRailTooltip.textContent = `${_tr('nav_song', 'Ficha')}: ${song.title}`;
     }
     if (translateTooltip) {
-        translateTooltip.textContent = `Letra y Traductor: ${song.title}`;
+        translateTooltip.textContent = `${_tr('nav_translate', 'Letra y Traductor')}: ${song.title}`;
     }
 
     const hasLyrics = Boolean(song.lyrics && song.lyrics.trim() !== '');
@@ -3038,6 +2508,13 @@ function selectSong(song, shouldFlyTo = true, openSongPanel = true, { pushHistor
                 <div>
                     <h3 class="song-card-title">${song.title}</h3>
                     <span class="song-card-artist">${song.artist}${song.releaseYear ? ` &bull; ${song.releaseYear}` : ''}</span>
+                    ${song.submittedByName ? `
+                        <div class="song-contributor-meta">
+                            <span>${_tr('contrib_by', 'Aporte de')} ${song.submittedByName}</span>
+                            ${song.submittedByIsContributor ? `<span class="badge badge-contributor">${_tr('badge_contributor', 'Contribuyente')}</span>` : ''}
+                            ${song.submittedByCountry ? `<span class="badge badge-country">${song.submittedByCountry}</span>` : ''}
+                        </div>
+                    ` : ''}
                 </div>
                 <div class="song-card-header-right">
                     ${geomBadgeHtml}
@@ -3047,7 +2524,6 @@ function selectSong(song, shouldFlyTo = true, openSongPanel = true, { pushHistor
             ${embedHtml}
 
             <div style="display:flex; align-items:center; gap:0.5rem; margin:0.6rem 0; flex-wrap:wrap;">
-                ${biomeHtml}
                 ${song.terrain ? `<span class="badge" style="background:rgba(162,155,254,0.15); color:var(--primary-light);"><i data-lucide="mountain"></i> ${song.terrain}</span>` : ''}
             </div>
 
@@ -3056,7 +2532,7 @@ function selectSong(song, shouldFlyTo = true, openSongPanel = true, { pushHistor
 
             <div class="mini-bars-container">
                 <div class="mini-bar mini-bar-lat">
-                    <span class="mini-bar-label"><i data-lucide="navigation"></i> Latitud</span>
+                    <span class="mini-bar-label"><i data-lucide="navigation"></i> ${_tr('card_lat', 'Latitud')}</span>
                     <span class="mini-bar-value">${formatCoordinate(song.lat)}°</span>
                     <div class="mini-bar-track">
                         <div class="mini-bar-fill" style="width: ${latPercent}%;"></div>
@@ -3064,7 +2540,7 @@ function selectSong(song, shouldFlyTo = true, openSongPanel = true, { pushHistor
                 </div>
 
                 <div class="mini-bar mini-bar-lng">
-                    <span class="mini-bar-label"><i data-lucide="globe"></i> Longitud</span>
+                    <span class="mini-bar-label"><i data-lucide="globe"></i> ${_tr('card_lng', 'Longitud')}</span>
                     <span class="mini-bar-value">${formatCoordinate(song.lng)}°</span>
                     <div class="mini-bar-track">
                         <div class="mini-bar-fill" style="width: ${lngPercent}%;"></div>
@@ -3075,7 +2551,7 @@ function selectSong(song, shouldFlyTo = true, openSongPanel = true, { pushHistor
             <div class="context-box">
                 <div class="context-box-header">
                     <i data-lucide="book-open"></i>
-                    <span>Contexto Territorial y Cultural</span>
+                    <span>${_tr('card_context', 'Contexto Territorial y Cultural')}</span>
                 </div>
                 <p class="context-box-text">${song.context}</p>
             </div>
@@ -3084,13 +2560,13 @@ function selectSong(song, shouldFlyTo = true, openSongPanel = true, { pushHistor
 
             <div class="song-card-actions">
                 <button type="button" class="btn-focus-song btn-action-zoom" id="btn-song-zoom-${song.id}" onclick="toggleSongFocusZoom(${song.id})" aria-pressed="false">
-                    <i data-lucide="zoom-in"></i> <span>Acercar Canción</span>
+                    <i data-lucide="zoom-in"></i> <span>${_tr('btn_zoom_song', 'Acercar Canción')}</span>
                 </button>
-                <button type="button" class="btn-focus-song btn-action-overview" id="btn-song-overview-${song.id}" onclick="zoomOutToOverview()" aria-pressed="false" title="Ajustar mapa al cuadro de área con todas las canciones visibles">
-                    <i data-lucide="maximize-2"></i> <span>Ajustar</span>
+                <button type="button" class="btn-focus-song btn-action-overview" id="btn-song-overview-${song.id}" onclick="zoomOutToOverview()" aria-pressed="false" title="${_tr('btn_adjust', 'Ajustar')}">
+                    <i data-lucide="maximize-2"></i> <span>${_tr('btn_adjust', 'Ajustar')}</span>
                 </button>
                 <button type="button" class="btn-focus-song btn-action-relief" id="btn-song-relief-${song.id}" onclick="toggleSongRelief(${song.id})" aria-pressed="false">
-                    <i data-lucide="mountain-snow"></i> <span>Relieve</span>
+                    <i data-lucide="mountain-snow"></i> <span>${_tr('btn_relief', 'Relieve')}</span>
                 </button>
             </div>
 
@@ -3101,8 +2577,8 @@ function selectSong(song, shouldFlyTo = true, openSongPanel = true, { pushHistor
                         <i data-lucide="languages"></i>
                     </div>
                     <div class="shortcut-text">
-                        <strong>Letra y Traductor</strong>
-                        <span>${hasLyrics ? `Original: ${songLangInfo.label}` : 'Sin letra registrada'}</span>
+                        <strong>${_tr('shortcut_translate', 'Letra y Traductor')}</strong>
+                        <span>${hasLyrics ? `${_tr('trans_original', 'Original')}: ${songLangInfo.label}` : _tr('trans_no_lyrics', 'Sin letra registrada')}</span>
                     </div>
                     <i data-lucide="chevron-right" class="shortcut-arrow"></i>
                 </button>
@@ -3112,19 +2588,19 @@ function selectSong(song, shouldFlyTo = true, openSongPanel = true, { pushHistor
                         <i data-lucide="message-square"></i>
                     </div>
                     <div class="shortcut-text">
-                        <strong>Comentarios y Discusión</strong>
-                        <span id="card-comments-count-${song.id}">Cargando aportes...</span>
+                        <strong>${_tr('shortcut_discussion', 'Comentarios y Discusión')}</strong>
+                        <span id="card-comments-count-${song.id}">...</span>
                     </div>
                     <i data-lucide="chevron-right" class="shortcut-arrow"></i>
                 </button>
 
-                <button type="button" class="song-shortcut-btn shortcut-report" onclick="openSongReport(${song.id})" title="Reportar contenido inapropiado o problema en esta contribución">
+                <button type="button" class="song-shortcut-btn shortcut-report" onclick="openSongReport(${song.id})" title="${_tr('shortcut_report', 'Reportar canción')}">
                     <div class="shortcut-icon-wrap">
                         <i data-lucide="alert-triangle"></i>
                     </div>
                     <div class="shortcut-text">
-                        <strong>Reportar canción</strong>
-                        <span>Contenido inapropiado, error o problema</span>
+                        <strong>${_tr('shortcut_report', 'Reportar canción')}</strong>
+                        <span>${_tr('shortcut_report_sub', 'Contenido inapropiado, error o problema')}</span>
                     </div>
                     <i data-lucide="chevron-right" class="shortcut-arrow"></i>
                 </button>
@@ -3180,7 +2656,7 @@ function renderTranslatePanel(song) {
         container.innerHTML = `
             <div class="empty-state">
                 <i data-lucide="languages" class="empty-icon"></i>
-                <p>Selecciona una canción en el mapa o en el buscador para consultar su letra y traducirla.</p>
+                <p>${_tr('trans_empty', 'Selecciona una canción en el mapa o en el buscador para consultar su letra y traducirla.')}</p>
             </div>
         `;
         if (window.lucide) lucide.createIcons();
@@ -3195,12 +2671,12 @@ function renderTranslatePanel(song) {
         <div class="dedicated-song-banner">
             <div class="dedicated-song-banner-top">
                 <div class="dedicated-song-info">
-                    <span class="dedicated-song-kicker">Canción seleccionada</span>
+                    <span class="dedicated-song-kicker">${_tr('trans_selected', 'Canción seleccionada')}</span>
                     <h4>${song.title}</h4>
                     <p>${song.artist}${song.releaseYear ? ` &bull; ${song.releaseYear}` : ''}${song.country ? ` &bull; ${song.country}` : ''}</p>
                 </div>
                 <button type="button" class="btn-back-to-song" onclick="switchTab('song')" title="Volver a la ficha de la canción">
-                    <i data-lucide="arrow-left"></i> Ficha
+                    <i data-lucide="arrow-left"></i> ${_tr('disc_sheet', 'Ficha')}
                 </button>
             </div>
             ${buildPanelSongSwitcherHtml(song.id, 'translate')}
@@ -3210,22 +2686,22 @@ function renderTranslatePanel(song) {
             <div class="lyrics-header">
                 <div class="lyrics-title-group">
                     <span class="lyrics-title">
-                        <i data-lucide="file-text"></i> Letra de la Canción
+                        <i data-lucide="file-text"></i> ${_tr('trans_lyrics_title', 'Letra de la Canción')}
                     </span>
-                    <span class="lyrics-original-lang-badge" title="Idioma identificado desde la etiqueta de la canción">Original: ${songLangInfo.label}</span>
+                    <span class="lyrics-original-lang-badge">${_tr('trans_original', 'Original')}: ${songLangInfo.label}</span>
                 </div>
                 ${hasLyrics ? `
                 <div class="lyrics-translate-controls">
-                    <select class="lyrics-lang-select" id="lyrics-lang-${song.id}" title="Idioma de destino">
+                    <select class="lyrics-lang-select" id="lyrics-lang-${song.id}">
                         ${targetOptionsHtml}
                     </select>
                     <button type="button" class="btn-translate-lyrics" id="btn-translate-${song.id}" onclick="translateSongLyrics(${song.id})">
-                        <i data-lucide="languages"></i> Traducir
+                        <i data-lucide="languages"></i> ${_tr('trans_btn', 'Traducir')}
                     </button>
                 </div>` : ''}
             </div>
             <div class="lyrics-status hidden" id="lyrics-status-${song.id}"></div>
-            <div class="lyrics-body dedicated-lyrics-body" id="lyrics-body-${song.id}">${hasLyrics ? song.lyrics : 'Esta canción aún no cuenta con letra registrada.'}</div>
+            <div class="lyrics-body dedicated-lyrics-body" id="lyrics-body-${song.id}">${hasLyrics ? song.lyrics : _tr('trans_no_lyrics', 'Esta canción aún no cuenta con letra registrada.')}</div>
         </div>
     `;
 
@@ -3370,8 +2846,8 @@ function renderDiscussionPanel(song) {
             `;
         } else {
             const countMeta = q
-                ? `Mostrando <strong>${matches.length}</strong> de ${allApproved.length} canciones para "${escapeHtmlAttr(q)}"`
-                : `Elige una canción (${allApproved.length} disponibles) para abrir su hilo de comentarios:`;
+                ? `${matches.length} / ${allApproved.length} — "${escapeHtmlAttr(q)}"`
+                : _tr('disc_choose', `Elige una canción (${allApproved.length} disponibles) para abrir su hilo de comentarios:`, { count: allApproved.length });
 
             container.innerHTML = `
                 <div class="discussion-hub-intro">
@@ -3394,27 +2870,28 @@ function renderDiscussionPanel(song) {
         return;
     }
 
+    const activePubName = (typeof window.getPublicUserName === 'function' && currentUser) ? window.getPublicUserName(currentUser) : (currentUser ? currentUser.displayName : '');
     const composerHtml = currentUser ? `
             <form class="comment-new-form" id="comment-form-${effectiveSong.id}">
                 <div class="comment-identity-bar">
                     <i data-lucide="user-check"></i>
-                    <span>Comentando como <strong>${currentUser.displayName}</strong> &bull; ${currentUser.profileType}</span>
+                    <span><strong>${activePubName}</strong> &bull; ${currentUser.profileType}</span>
                 </div>
-                <textarea class="comment-textarea" rows="3" placeholder="Aporta una observación pedagógica, detalle geográfico o cultural..." required></textarea>
+                <textarea class="comment-textarea" rows="3" placeholder="${_tr('disc_placeholder', 'Aporta una observación pedagógica, detalle geográfico o cultural...')}" required></textarea>
                 <div class="comment-form-feedback hidden" id="comment-feedback-${effectiveSong.id}"></div>
                 <button type="submit" class="btn-send-comment">
-                    <i data-lucide="send"></i> Publicar Comentario
+                    <i data-lucide="send"></i> ${_tr('disc_publish', 'Publicar Comentario')}
                 </button>
             </form>
     ` : `
             <div class="discussion-auth-gate">
-                <p><i data-lucide="lock"></i> Inicia sesión con tu cuenta para publicar comentarios en esta discusión.</p>
+                <p><i data-lucide="lock"></i> ${_tr('disc_auth_gate', 'Inicia sesión con tu cuenta para publicar comentarios en esta discusión.')}</p>
                 <div class="discussion-auth-gate-actions">
                     <button type="button" class="btn-send-comment" onclick="openAuthModal('login')">
-                        <i data-lucide="log-in"></i> Iniciar Sesión
+                        <i data-lucide="log-in"></i> ${_tr('btn_login', 'Iniciar Sesión')}
                     </button>
                     <button type="button" class="btn-back-to-song" onclick="openAuthModal('register')">
-                        Crear Cuenta
+                        ${_tr('btn_register', 'Crear Cuenta')}
                     </button>
                 </div>
             </div>
@@ -3424,16 +2901,16 @@ function renderDiscussionPanel(song) {
         <div class="dedicated-song-banner">
             <div class="dedicated-song-banner-top">
                 <div class="dedicated-song-info">
-                    <span class="dedicated-song-kicker">Discusión activa</span>
+                    <span class="dedicated-song-kicker">${_tr('disc_active', 'Discusión activa')}</span>
                     <h4>${effectiveSong.title}</h4>
                     <p>${effectiveSong.artist}${effectiveSong.releaseYear ? ` &bull; ${effectiveSong.releaseYear}` : ''}${effectiveSong.country ? ` &bull; ${effectiveSong.country}` : ''}</p>
                 </div>
                 <div class="dedicated-banner-actions">
-                    <button type="button" class="btn-back-to-song" onclick="openDiscussionSongList()" title="Explorar todas las canciones para discutir">
-                        <i data-lucide="list"></i> Todas
+                    <button type="button" class="btn-back-to-song" onclick="openDiscussionSongList()">
+                        <i data-lucide="list"></i> ${_tr('disc_all', 'Todas')}
                     </button>
-                    <button type="button" class="btn-back-to-song" onclick="switchTab('song')" title="Volver a la ficha de la canción">
-                        <i data-lucide="arrow-left"></i> Ficha
+                    <button type="button" class="btn-back-to-song" onclick="switchTab('song')">
+                        <i data-lucide="arrow-left"></i> ${_tr('disc_sheet', 'Ficha')}
                     </button>
                 </div>
             </div>
@@ -3442,9 +2919,9 @@ function renderDiscussionPanel(song) {
         <div class="song-discussion-section dedicated-discussion-card">
             <div class="discussion-header">
                 <span class="discussion-title">
-                    <i data-lucide="message-square"></i> Espacio de Discusión
+                    <i data-lucide="message-square"></i> ${_tr('disc_space', 'Espacio de Discusión')}
                 </span>
-                <span class="badge approved" id="comments-count-${effectiveSong.id}">Cargando...</span>
+                <span class="badge approved" id="comments-count-${effectiveSong.id}">...</span>
             </div>
 
             <div class="discussion-comments-list" id="comments-list-${effectiveSong.id}">
@@ -3499,6 +2976,12 @@ async function loadSongComments(songId) {
         const verifiedHtml = c.authorVerified
             ? `<span class="verified-badge-icon" title="Cuenta verificada por el Propietario"><i data-lucide="badge-check"></i></span>`
             : '';
+        const contributorHtml = c.authorIsContributor
+            ? `<span class="badge badge-contributor badge-inline-xs">Contribuyente</span>`
+            : '';
+        const countryHtml = c.authorCountry
+            ? `<span class="badge badge-country badge-inline-xs">${c.authorCountry}</span>`
+            : '';
         const editedBadgeHtml = c.editedAt
             ? `<span class="comment-edited-tag" title="Editado el ${formatFullDateTime(c.editedAt)}">(editado)</span>`
             : '';
@@ -3524,6 +3007,8 @@ async function loadSongComments(songId) {
                     <div class="comment-author-wrap">
                         <span class="comment-author">${c.author}</span>
                         ${verifiedHtml}
+                        ${contributorHtml}
+                        ${countryHtml}
                         <span class="comment-role">${c.role || 'Usuario'}</span>
                         ${editedBadgeHtml}
                     </div>
@@ -3695,8 +3180,7 @@ window.toggleSongFocusZoom = (id) => {
 
 window.toggleSongRelief = (songId) => {
     if (currentMapMode === 'terrain') {
-        const fallbackMode = (previousNonTerrainMode && previousNonTerrainMode !== 'terrain') ? previousNonTerrainMode : 'roadmap';
-        setMapVisualMode(fallbackMode, true);
+        setMapVisualMode('political', true);
         syncSongCardActionToggles();
         return;
     }
@@ -3729,55 +3213,131 @@ window.focusSongOnMap = (id) => {
     syncSongCardActionToggles();
 };
 
-/* Modos visuales del mapa (relieve, biomas, satelital, estándar) */
+/* Modos visuales del mapa (Mapa Político estándar OSM + fronteras nítidas y Físico / Relieve vía Leaflet sin APIs) */
+
+const BORDER_DEFAULT_STYLE = {
+    fillColor: '#6C5CE7',
+    fillOpacity: 0,
+    color: '#4338ca',
+    weight: 1.5,
+    opacity: 0.72,
+};
+
+const BORDER_HOVER_STYLE = {
+    fillColor: '#6C5CE7',
+    fillOpacity: 0.08,
+    color: '#5b21b6',
+    weight: 2.4,
+    opacity: 0.95,
+};
+
+async function syncPoliticalBordersOverlay(enable) {
+    if (!map) return;
+    if (!enable) {
+        if (politicalBordersLayer && map.hasLayer(politicalBordersLayer)) {
+            map.removeLayer(politicalBordersLayer);
+        }
+        return;
+    }
+
+    if (!politicalBordersLayer) {
+        if (!politicalBordersLoadingPromise) {
+            politicalBordersLoadingPromise = fetch('countries.json?v=20261210-osm-borders')
+                .then(r => (r.ok ? r.json() : null))
+                .then(geojson => {
+                    if (!geojson || !geojson.features) return null;
+                    politicalBordersLayer = L.geoJSON(geojson, {
+                        pane: 'politicalBordersPane',
+                        renderer: politicalBordersCanvas || undefined,
+                        style: BORDER_DEFAULT_STYLE,
+                        onEachFeature: (feature, layer) => {
+                            const props = (feature && feature.properties) || {};
+                            const labelEs = props.name || props.nameEn || '';
+                            const labelEn = props.nameEn || props.name || '';
+                            const iso2 = (props.iso2 && props.iso2 !== '-99') ? ` (${props.iso2})` : '';
+                            if (labelEs || labelEn) {
+                                layer.bindTooltip(() => {
+                                    const disp = (window.currentUiLang === 'en') ? labelEn : labelEs;
+                                    return `<span class="country-tooltip-name">${disp}</span>${iso2}`;
+                                }, {
+                                    sticky: true,
+                                    direction: 'top',
+                                    offset: [0, -8],
+                                    className: 'country-border-tooltip',
+                                });
+                            }
+                            layer.on({
+                                mouseover: (ev) => {
+                                    ev.target.setStyle(BORDER_HOVER_STYLE);
+                                },
+                                mouseout: (ev) => {
+                                    if (politicalBordersLayer) {
+                                        politicalBordersLayer.resetStyle(ev.target);
+                                    }
+                                },
+                                click: (ev) => {
+                                    if (typeof handleLeafletMapClick === 'function') {
+                                        L.DomEvent.stopPropagation(ev);
+                                        handleLeafletMapClick(ev);
+                                    }
+                                },
+                            });
+                        },
+                    });
+                    return politicalBordersLayer;
+                })
+                .catch(() => null);
+        }
+        await politicalBordersLoadingPromise;
+    }
+
+    if (currentMapMode === 'political' && politicalBordersLayer && !map.hasLayer(politicalBordersLayer)) {
+        politicalBordersLayer.addTo(map);
+    }
+}
 
 function setMapVisualMode(mode, showFeedback = true) {
-    const validModes = ['terrain', 'biomes', 'hybrid', 'roadmap'];
-    const targetMode = validModes.includes(mode) ? mode : 'terrain';
+    const validModes = ['political', 'terrain'];
+    const targetMode = validModes.includes(mode) ? mode : 'political';
     if (targetMode !== 'terrain') {
         previousNonTerrainMode = targetMode;
     }
     currentMapMode = targetMode;
     localStorage.setItem('atlas_map_mode', targetMode);
 
-    if (targetMode === 'biomes') {
-        // En modo biomas, activar la base satelital, la capa temática global de biomas y encuadre global
-        if (tileLayers.hybrid && map) {
-            if (currentBaseLayer && map.hasLayer(currentBaseLayer)) map.removeLayer(currentBaseLayer);
-            currentBaseLayer = tileLayers.hybrid;
-            map.addLayer(currentBaseLayer);
+    if (map && tileLayers[targetMode]) {
+        if (currentBaseLayer && map.hasLayer(currentBaseLayer)) {
+            map.removeLayer(currentBaseLayer);
         }
-        toggleBiomesLayer(true);
-        if (map && map.getZoom() > 3) {
-            map.flyTo([15, -10], 2, { duration: 1.2 });
-        }
-    } else {
-        if (map && tileLayers[targetMode]) {
-            if (currentBaseLayer && map.hasLayer(currentBaseLayer)) {
-                map.removeLayer(currentBaseLayer);
-            }
-            currentBaseLayer = tileLayers[targetMode];
-            map.addLayer(currentBaseLayer);
-        }
+        currentBaseLayer = tileLayers[targetMode];
+        map.addLayer(currentBaseLayer);
     }
+
+    syncPoliticalBordersOverlay(targetMode === 'political');
 
     document.querySelectorAll('.map-type-btn').forEach(btn => {
         btn.classList.toggle('active', btn.getAttribute('data-map-mode') === targetMode);
     });
 
+    const floatingBtnPolitical = document.getElementById('floating-btn-political');
+    const floatingPoliticalText = document.getElementById('floating-political-text');
     const floatingBtnTopo = document.getElementById('floating-btn-topo');
     const floatingTopoText = document.getElementById('floating-topo-text');
 
+    if (floatingBtnPolitical) floatingBtnPolitical.classList.toggle('active', targetMode === 'political');
+    if (floatingPoliticalText) {
+        floatingPoliticalText.textContent = targetMode === 'political' ? 'Político (Activo)' : 'Mapa Político';
+    }
+
     if (targetMode === 'terrain') {
         if (floatingBtnTopo) floatingBtnTopo.classList.add('active');
-        if (floatingTopoText) floatingTopoText.textContent = "Relieve Topográfico (Activo)";
-        if (showFeedback) showMapTopoBadge("Modo Topográfico: Curvas de nivel y relieve activas");
+        if (floatingTopoText) floatingTopoText.textContent = 'Físico / Relieve (Activo)';
+        if (showFeedback) showMapTopoBadge('Mapa Físico (Relieve): Curvas de nivel y topografía activas');
     } else {
         if (floatingBtnTopo) floatingBtnTopo.classList.remove('active');
-        if (floatingTopoText) floatingTopoText.textContent = "Vista Topográfica";
+        if (floatingTopoText) floatingTopoText.textContent = 'Físico / Relieve';
         if (showFeedback) {
-            if (targetMode === 'hybrid') showMapTopoBadge("Modo Satelital Activo");
-            else if (targetMode === 'roadmap') showMapTopoBadge("Modo Estándar OpenStreetMap");
+            showMapTopoBadge('Mapa Político Activo: fronteras, países y territorios');
         }
     }
 
@@ -3845,17 +3405,17 @@ function initTerrainFeature() {
         });
     });
 
-    const floatingBtnTopo = document.getElementById('floating-btn-topo');
-    if (floatingBtnTopo) {
-        floatingBtnTopo.addEventListener('click', () => {
-            setMapVisualMode(currentMapMode === 'terrain' ? 'roadmap' : 'terrain');
+    const floatingBtnPolitical = document.getElementById('floating-btn-political');
+    if (floatingBtnPolitical) {
+        floatingBtnPolitical.addEventListener('click', () => {
+            setMapVisualMode(currentMapMode === 'political' ? 'terrain' : 'political');
         });
     }
 
-    const floatingBtnBiomes = document.getElementById('floating-btn-biomes');
-    if (floatingBtnBiomes) {
-        floatingBtnBiomes.addEventListener('click', () => {
-            toggleBiomesLayer();
+    const floatingBtnTopo = document.getElementById('floating-btn-topo');
+    if (floatingBtnTopo) {
+        floatingBtnTopo.addEventListener('click', () => {
+            setMapVisualMode(currentMapMode === 'terrain' ? 'political' : 'terrain');
         });
     }
 }
@@ -4095,6 +3655,98 @@ function updateResetViewButtonUI() {
 }
 
 function initNavigation() {
+    const iconRail = document.querySelector('.icon-rail');
+    const lockRailBtn = document.getElementById('btn-lock-rail');
+    const lockRailTooltip = document.getElementById('lock-rail-tooltip');
+    let railClickCollapseLock = false;
+    let railHoverTimer = null;
+    let railHoverLocked = false;
+
+    try {
+        railHoverLocked = localStorage.getItem('atlas_rail_hover_locked') === '1';
+    } catch (_e) { }
+
+    const applyRailLockUI = () => {
+        if (sidebarDual) {
+            sidebarDual.classList.toggle('is-rail-locked', railHoverLocked);
+            if (railHoverLocked) {
+                sidebarDual.classList.remove('is-rail-hovered');
+            }
+        }
+        if (lockRailBtn) {
+            lockRailBtn.classList.toggle('active', railHoverLocked);
+            lockRailBtn.setAttribute('aria-pressed', railHoverLocked ? 'true' : 'false');
+            const labelKey = railHoverLocked ? 'nav_unlock_rail' : 'nav_lock_rail';
+            const labelText = _tr(labelKey, railHoverLocked ? 'Desbloquear menú lateral' : 'Bloquear menú lateral');
+            lockRailBtn.setAttribute('title', labelText);
+            lockRailBtn.setAttribute('aria-label', labelText);
+            if (lockRailTooltip) {
+                lockRailTooltip.setAttribute('data-i18n', labelKey);
+                lockRailTooltip.textContent = labelText;
+            }
+            const oldIcon = document.getElementById('lock-rail-icon');
+            if (oldIcon) {
+                const freshIcon = document.createElement('i');
+                freshIcon.id = 'lock-rail-icon';
+                freshIcon.setAttribute('data-lucide', railHoverLocked ? 'lock' : 'unlock');
+                oldIcon.replaceWith(freshIcon);
+                if (window.lucide && typeof window.lucide.createIcons === 'function') {
+                    lucide.createIcons();
+                }
+            }
+        }
+    };
+
+    window.refreshRailLockUI = applyRailLockUI;
+    applyRailLockUI();
+
+    if (lockRailBtn) {
+        lockRailBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (railHoverTimer) {
+                clearTimeout(railHoverTimer);
+                railHoverTimer = null;
+            }
+            railHoverLocked = !railHoverLocked;
+            try {
+                localStorage.setItem('atlas_rail_hover_locked', railHoverLocked ? '1' : '0');
+            } catch (_e) { }
+            applyRailLockUI();
+        });
+    }
+
+    if (iconRail && sidebarDual) {
+        iconRail.addEventListener('mouseenter', () => {
+            if (railHoverLocked || railClickCollapseLock) return;
+            if (railHoverTimer) clearTimeout(railHoverTimer);
+            railHoverTimer = setTimeout(() => {
+                if (!railHoverLocked && !railClickCollapseLock) {
+                    sidebarDual.classList.add('is-rail-hovered');
+                }
+            }, 260);
+        });
+        iconRail.addEventListener('mouseleave', () => {
+            if (railHoverTimer) {
+                clearTimeout(railHoverTimer);
+                railHoverTimer = null;
+            }
+            railClickCollapseLock = false;
+            sidebarDual.classList.remove('is-rail-hovered');
+        });
+        iconRail.querySelectorAll('.rail-btn').forEach(btn => {
+            if (btn.id === 'btn-lock-rail') return;
+            btn.addEventListener('click', () => {
+                if (railHoverTimer) {
+                    clearTimeout(railHoverTimer);
+                    railHoverTimer = null;
+                }
+                railClickCollapseLock = true;
+                sidebarDual.classList.remove('is-rail-hovered');
+            });
+        });
+    }
+
     railBtns.forEach(btn => {
         btn.addEventListener('click', () => {
             const tabId = btn.getAttribute('data-tab');
@@ -4239,13 +3891,15 @@ function pushNavSnapshot() {
 
 function hasSubmissionDraftContent() {
     if (tempShapeCoordinates.length > 0 || tempDraftLayer) return true;
+    if (typeof window.hasSubmissionTaxonomySelection === 'function' && window.hasSubmissionTaxonomySelection()) return true;
     const geomInput = document.getElementById('song-geom-type');
     if (geomInput && geomInput.value && geomInput.value !== 'point') return true;
     if (!songForm) return false;
 
     const fields = songForm.querySelectorAll('input:not([type="hidden"]), select, textarea');
     for (const el of fields) {
-        if (el.value && el.value.trim() !== '') return true;
+        if (el.type === 'checkbox' && el.checked) return true;
+        if (el.type !== 'checkbox' && el.value && el.value.trim() !== '') return true;
     }
     return false;
 }
@@ -4392,6 +4046,9 @@ function clearSubmissionDraftState() {
         tempDraftLayer.remove();
         tempDraftLayer = null;
     }
+    if (typeof window.resetSubmissionTaxonomyState === 'function') {
+        window.resetSubmissionTaxonomyState();
+    }
     syncPanelStickyNav();
 }
 
@@ -4508,30 +4165,58 @@ function initSubmissionForm() {
             }
         }
 
-        const tagsRaw = document.getElementById('song-tags') ? document.getElementById('song-tags').value : '';
-        const tagsArray = tagsRaw ? tagsRaw.split(',').map(t => t.trim()).filter(Boolean) : [];
+        const taxonomyPayload = (typeof window.collectSubmissionRelationalPayload === 'function')
+            ? window.collectSubmissionRelationalPayload()
+            : { tagCodes: [], eje1Count: 0, eje3Count: 0, enforceClosedTags: true };
+
+        if (!taxonomyPayload.eje1Count || taxonomyPayload.eje1Count < 1) {
+            formMessage.textContent = 'Selecciona al menos una etiqueta en el Eje 1 (Relación con el lugar) antes de enviar.';
+            formMessage.className = 'error';
+            formMessage.classList.remove('hidden');
+            return;
+        }
+        if (!taxonomyPayload.eje3Count || taxonomyPayload.eje3Count < 1) {
+            formMessage.textContent = 'Selecciona al menos una escala geográfica en el Eje 3 antes de enviar.';
+            formMessage.className = 'error';
+            formMessage.classList.remove('hidden');
+            return;
+        }
+
+        const tagCodes = Array.isArray(taxonomyPayload.tagCodes) ? taxonomyPayload.tagCodes : [];
+        const tagsArray = tagCodes.map(c => (typeof window.getLocalizedTagLabel === 'function' ? window.getLocalizedTagLabel(c) : c));
 
         const yearVal = document.getElementById('song-year') ? document.getElementById('song-year').value.trim() : '';
         const newSong = {
             title: document.getElementById('song-title').value.trim(),
             artist: document.getElementById('song-artist').value.trim(),
+            authorCredits: taxonomyPayload.authorCredits || '',
             locality: document.getElementById('song-locality') ? document.getElementById('song-locality').value.trim() : '',
             geomType: geomType,
             lat: parseFloat(document.getElementById('song-lat').value),
             lng: parseFloat(document.getElementById('song-lng').value),
             coordinates: parsedCoordinates,
             terrain: document.getElementById('song-terrain').value.trim(),
-            biome: document.getElementById('song-biome') ? document.getElementById('song-biome').value : '',
+            biome: '',
             genre: document.getElementById('song-genre') ? document.getElementById('song-genre').value.trim() : '',
             subgenre: document.getElementById('song-subgenre') ? document.getElementById('song-subgenre').value.trim() : '',
             country: document.getElementById('song-country') ? document.getElementById('song-country').value.trim() : '',
+            countryIso: taxonomyPayload.countryIso || '',
+            regionIso: taxonomyPayload.regionIso || '',
             climate: document.getElementById('song-climate') ? document.getElementById('song-climate').value.trim() : '',
             language: document.getElementById('song-language') ? document.getElementById('song-language').value.trim() : '',
+            languageIso: taxonomyPayload.languageIso || '',
             releaseYear: yearVal ? parseInt(yearVal, 10) : null,
+            epochStart: taxonomyPayload.epochStart,
+            epochEnd: taxonomyPayload.epochEnd,
+            decadeLabel: taxonomyPayload.decadeLabel || '',
             lyrics: document.getElementById('song-lyrics') ? document.getElementById('song-lyrics').value.trim() : '',
             tags: tagsArray,
+            tagCodes: tagCodes,
+            enforceClosedTags: taxonomyPayload.enforceClosedTags !== false,
             context: document.getElementById('song-context').value.trim(),
             pedagogicalUse: document.getElementById('song-pedagogical') ? document.getElementById('song-pedagogical').value.trim() : '',
+            personalReason: taxonomyPayload.personalReason || '',
+            livedContrast: taxonomyPayload.livedContrast || null,
             ytLink: document.getElementById('yt-link').value.trim(),
             status: 'pending'
         };
@@ -4556,6 +4241,9 @@ function initSubmissionForm() {
         }
 
         newSong.id = apiResult.songId || Date.now();
+        if (Array.isArray(apiResult.tagCodes)) {
+            newSong.tagCodes = apiResult.tagCodes;
+        }
         newSong.submittedByUserId = currentUser.id;
         newSong.submittedByName = `${currentUser.displayName} (${currentUser.profileType})`;
 
@@ -4619,10 +4307,12 @@ function switchAdminView(viewName, { pushHistory = false } = {}) {
     const songsView = document.getElementById('admin-view-songs');
     const reportsView = document.getElementById('admin-view-reports');
     const usersView = document.getElementById('admin-view-users');
+    const tagsView = document.getElementById('admin-view-tags');
 
     if (songsView) songsView.classList.toggle('hidden', currentAdminView !== 'songs');
     if (reportsView) reportsView.classList.toggle('hidden', currentAdminView !== 'reports');
     if (usersView) usersView.classList.toggle('hidden', currentAdminView !== 'users');
+    if (tagsView) tagsView.classList.toggle('hidden', currentAdminView !== 'tags');
 
     if (currentAdminView === 'songs') {
         renderAdminList();
@@ -4630,6 +4320,10 @@ function switchAdminView(viewName, { pushHistory = false } = {}) {
         loadAndRenderAdminReports();
     } else if (currentAdminView === 'users') {
         loadAndRenderAdminUsers();
+    } else if (currentAdminView === 'tags') {
+        if (typeof window.loadAndRenderAdminTags === 'function') {
+            window.loadAndRenderAdminTags();
+        }
     }
     syncPanelStickyNav();
 }
@@ -4774,7 +4468,7 @@ function renderAdminList() {
             <div class="admin-card-meta-line">
                 <span><strong>Localidad:</strong> ${song.locality || 'No especificada'}</span>
                 <span class="meta-dot">&bull;</span>
-                <span><strong>Bioma:</strong> ${song.biome || '—'}</span>
+                <span><strong>Relieve:</strong> ${song.terrain || '—'}</span>
             </div>
 
             <div class="admin-card-details">${song.context}</div>
@@ -5606,12 +5300,15 @@ window.openEditSongModal = function (songId) {
     document.getElementById('edit-song-lng').value = song.lng ?? '';
     document.getElementById('edit-song-genre').value = normalizeCanonicalGenre(song.genre) || '';
     document.getElementById('edit-song-subgenre').value = song.subgenre || '';
-    document.getElementById('edit-song-biome').value = song.biome || '';
     document.getElementById('edit-song-terrain').value = song.terrain || '';
     document.getElementById('edit-song-country').value = song.country || '';
     document.getElementById('edit-song-climate').value = normalizeCanonicalClimate(song.climate) || '';
     document.getElementById('edit-song-language').value = song.language || '';
     document.getElementById('edit-song-year').value = song.releaseYear ?? '';
+    const epStartEl = document.getElementById('edit-song-epoch-start');
+    const epEndEl = document.getElementById('edit-song-epoch-end');
+    if (epStartEl) epStartEl.value = song.epochStart ?? '';
+    if (epEndEl) epEndEl.value = song.epochEnd ?? '';
     document.getElementById('edit-song-tags').value = Array.isArray(song.tags) ? song.tags.join(', ') : (song.tags || '');
     document.getElementById('edit-song-context').value = song.context || '';
     document.getElementById('edit-song-pedagogical').value = song.pedagogicalUse || '';
@@ -5658,12 +5355,13 @@ function initEditSongModal() {
             lng: parseFloat(document.getElementById('edit-song-lng').value),
             genre: document.getElementById('edit-song-genre').value,
             subgenre: document.getElementById('edit-song-subgenre').value.trim(),
-            biome: document.getElementById('edit-song-biome').value.trim(),
             terrain: document.getElementById('edit-song-terrain').value.trim(),
             country: document.getElementById('edit-song-country').value.trim(),
             climate: document.getElementById('edit-song-climate').value,
             language: document.getElementById('edit-song-language').value,
             releaseYear: document.getElementById('edit-song-year').value ? parseInt(document.getElementById('edit-song-year').value, 10) : null,
+            epochStart: document.getElementById('edit-song-epoch-start')?.value ? parseInt(document.getElementById('edit-song-epoch-start').value, 10) : null,
+            epochEnd: document.getElementById('edit-song-epoch-end')?.value ? parseInt(document.getElementById('edit-song-epoch-end').value, 10) : null,
             tags: document.getElementById('edit-song-tags').value.split(',').map(t => t.trim()).filter(Boolean),
             context: document.getElementById('edit-song-context').value.trim(),
             pedagogicalUse: document.getElementById('edit-song-pedagogical').value.trim(),
@@ -5745,10 +5443,14 @@ function applyRoleUI() {
     if (railAuthBtn) {
         railAuthBtn.classList.toggle('is-logged-in', Boolean(currentUser));
     }
+    const publicLabel = currentUser
+        ? (typeof window.getPublicUserName === 'function' ? window.getPublicUserName(currentUser) : currentUser.displayName)
+        : '';
+
     if (railAuthTooltip) {
         railAuthTooltip.textContent = currentUser
-            ? `${currentUser.displayName} (${getRoleDisplayLabel(currentUser.role)})`
-            : 'Iniciar sesión / Cuenta';
+            ? `${publicLabel} (${getRoleDisplayLabel(currentUser.role)})`
+            : _tr('nav_auth', 'Iniciar sesión / Cuenta');
     }
     if (floatingAuthBtn) {
         floatingAuthBtn.classList.remove('role-owner', 'role-mod', 'role-user');
@@ -5758,8 +5460,8 @@ function applyRoleUI() {
     }
     if (floatingAuthText) {
         floatingAuthText.textContent = currentUser
-            ? `${getRoleDisplayLabel(currentUser.role)}: ${currentUser.displayName}`
-            : 'Iniciar sesión';
+            ? `${getRoleDisplayLabel(currentUser.role)}: ${publicLabel}`
+            : _tr('floating_auth', 'Iniciar sesión');
     }
 
     // Actualiza la vista de discusión si hay una canción abierta
@@ -5792,20 +5494,27 @@ async function renderProfileModalView() {
     const mySongsEl = document.getElementById('profile-my-songs-list');
     if (!currentUser || !summaryEl) return;
 
-    const initials = currentUser.displayName.split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase();
+    const publicLabel = typeof window.getPublicUserName === 'function' ? window.getPublicUserName(currentUser) : currentUser.displayName;
+    const initials = (currentUser.displayName || currentUser.username || 'U').split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase();
     const roleClass = currentUser.role === 'owner' ? 'role-badge-owner' : (currentUser.role === 'moderator' ? 'role-badge-mod' : 'role-badge-user');
 
     summaryEl.innerHTML = `
         <div class="profile-avatar ${roleClass}">${initials}</div>
         <div class="profile-meta">
-            <h4>${currentUser.displayName}</h4>
-            <p>@${currentUser.username} &bull; ${currentUser.profileType}</p>
+            <h4>${publicLabel}</h4>
+            <p>${currentUser.displayName} (@${currentUser.username}) &bull; ${currentUser.profileType}${currentUser.country ? ` &bull; ${currentUser.country}` : ''}</p>
             <div style="display:flex; gap:0.35rem; flex-wrap:wrap; align-items:center;">
                 <span class="badge ${roleClass}">${getRoleDisplayLabel(currentUser.role)}</span>
                 ${currentUser.isVerified ? '<span class="badge badge-verified"><i data-lucide="badge-check"></i> Verificado</span>' : ''}
+                ${currentUser.isContributor ? '<span class="badge badge-contributor">Contribuyente</span>' : ''}
+                ${currentUser.authProvider === 'google' ? '<span class="badge badge-google">Google</span>' : ''}
             </div>
         </div>
     `;
+
+    if (typeof window.syncProfileEditForm === 'function') {
+        window.syncProfileEditForm(currentUser);
+    }
 
     const permLines = {
         user: 'Explorar, traducir, comentar (y borrar tus comentarios) y enviar nuevas contribuciones a moderación.',
@@ -5875,8 +5584,24 @@ async function handleAuthSuccess(token, user) {
     closeAuthModal();
     applyRoleUI();
     await syncWithBackend();
-    showMapTopoBadge(`Sesión iniciada: ${user.displayName} (${getRoleDisplayLabel(user.role)})`, 3200);
+    const pubLabel = typeof window.getPublicUserName === 'function' ? window.getPublicUserName(user) : user.displayName;
+    showMapTopoBadge(`Sesión iniciada: ${pubLabel} (${getRoleDisplayLabel(user.role)})`, 3200);
 }
+
+window.completeExternalAuthSuccess = handleAuthSuccess;
+
+window.applyUpdatedUserProfile = async function (updatedUser) {
+    if (!updatedUser) return;
+    currentUser = updatedUser;
+    applyRoleUI();
+    await renderProfileModalView();
+    await syncWithBackend();
+    const activeSong = getSelectedSongObject();
+    if (activeSong) {
+        selectSong(activeSong, false, false, { pushHistory: false });
+    }
+    if (window.lucide) lucide.createIcons();
+};
 
 window.quickDemoLogin = async function (username, password) {
     const errEl = document.getElementById('auth-login-error');
@@ -5965,12 +5690,13 @@ function initAuthSystem() {
             const displayName = document.getElementById('reg-display-name').value.trim();
             const username = document.getElementById('reg-username').value.trim();
             const profileType = document.getElementById('reg-profile-type').value;
+            const country = document.getElementById('reg-country') ? document.getElementById('reg-country').value.trim() : '';
             const password = document.getElementById('reg-password').value;
 
             const res = await apiRequest(`${API_BASE}/auth/register`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ displayName, username, profileType, password })
+                body: JSON.stringify({ displayName, username, profileType, country, password })
             });
 
             if (res && res.success && res.token && res.user) {
@@ -6155,7 +5881,7 @@ function resolveSongLanguage(song) {
 }
 
 function buildTranslatorTargetOptionsHtml(sourceInfo) {
-    const primaryTargets = ['es', 'en', 'pt', 'fr', 'it', 'de', 'ja', 'ko', 'ar', 'zh-CN', 'ru', 'qu', 'gn'];
+    const primaryTargets = ['es', 'en', 'zh-CN', 'hi', 'fr', 'ar', 'pt', 'ru', 'it', 'de', 'ja', 'ko', 'qu', 'gn'];
     const filtered = primaryTargets
         .filter(code => code !== sourceInfo.code)
         .map(code => LANGUAGE_CATALOG.find(item => item.code === code))
@@ -6663,6 +6389,668 @@ function initHistoryAndConfirmModals() {
     }
 }
 
+/* Línea de tiempo musical interactiva (Año de lanzamiento vs Año referenciado) */
+
+const TIMELINE_STORAGE_KEY = 'atlas_timeline_layout_v1';
+
+const timelineState = {
+    enabled: false,
+    initializedSelection: false,
+    mode: 'released', // 'released' | 'referenced' | 'both'
+    spanMode: false,
+    accumulate: false,
+    minYear: 1950,
+    maxYear: new Date().getFullYear(),
+    singleYear: 1950,
+    rangeMin: 1950,
+    rangeMax: new Date().getFullYear(),
+    playing: false,
+    playTimer: null,
+    pinned: false,
+    width: null,
+    posX: null,
+    posY: null
+};
+
+function parseTimelineInt(val) {
+    if (val === null || val === undefined || val === '') return null;
+    const n = Number(val);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+}
+
+function formatSongEpochLabel(song) {
+    const eStart = parseTimelineInt(song?.epochStart);
+    const eEnd = parseTimelineInt(song?.epochEnd);
+    if (eStart !== null && eEnd !== null && eStart !== eEnd) return `${eStart}–${eEnd}`;
+    if (eStart !== null) return `${eStart}`;
+    if (eEnd !== null) return `${eEnd}`;
+    return '?';
+}
+
+function getTimelineBounds() {
+    const currentYear = new Date().getFullYear();
+    const approved = (Array.isArray(songsDatabase) ? songsDatabase : []).filter(s => s.status === 'approved');
+    const years = [];
+    approved.forEach(s => {
+        const ry = parseTimelineInt(s.releaseYear);
+        if (ry !== null) years.push(ry);
+        if (timelineState.mode !== 'released') {
+            const es = parseTimelineInt(s.epochStart);
+            const ee = parseTimelineInt(s.epochEnd);
+            if (es !== null) years.push(es);
+            if (ee !== null) years.push(ee);
+        }
+    });
+    const minYear = years.length > 0 ? Math.min(...years) : 1950;
+    const maxYear = Math.max(currentYear, years.length > 0 ? Math.max(...years) : currentYear);
+    return {
+        minYear,
+        maxYear: Math.max(minYear + 1, maxYear)
+    };
+}
+
+function getActiveTimelineWindow() {
+    if (timelineState.spanMode) {
+        return {
+            start: Math.min(timelineState.rangeMin, timelineState.rangeMax),
+            end: Math.max(timelineState.rangeMin, timelineState.rangeMax)
+        };
+    }
+    if (timelineState.accumulate) {
+        return {
+            start: timelineState.minYear,
+            end: timelineState.singleYear
+        };
+    }
+    return {
+        start: timelineState.singleYear,
+        end: timelineState.singleYear
+    };
+}
+
+function evaluateSongTimelineMatch(song) {
+    const { start, end } = getActiveTimelineWindow();
+    const ry = parseTimelineInt(song?.releaseYear);
+    const matchesRelease = (ry !== null && ry >= start && ry <= end);
+
+    const esRaw = parseTimelineInt(song?.epochStart);
+    const eeRaw = parseTimelineInt(song?.epochEnd);
+    let matchesReferenced = false;
+    if (esRaw !== null || eeRaw !== null) {
+        const a = Math.min(esRaw ?? eeRaw, eeRaw ?? esRaw);
+        const b = Math.max(esRaw ?? eeRaw, eeRaw ?? esRaw);
+        matchesReferenced = (a <= end && b >= start);
+    }
+
+    if (timelineState.mode === 'released') {
+        return matchesRelease ? { matched: true, kind: 'released' } : { matched: false, kind: null };
+    }
+    if (timelineState.mode === 'referenced') {
+        return matchesReferenced ? { matched: true, kind: 'referenced' } : { matched: false, kind: null };
+    }
+    if (matchesRelease && matchesReferenced) {
+        return { matched: true, kind: 'both' };
+    }
+    if (matchesRelease) {
+        return { matched: true, kind: 'released' };
+    }
+    if (matchesReferenced) {
+        return { matched: true, kind: 'referenced' };
+    }
+    return { matched: false, kind: null };
+}
+
+function songMatchesTimeline(song) {
+    if (!timelineState.enabled) return true;
+    return evaluateSongTimelineMatch(song).matched;
+}
+
+function stopTimelinePlayback() {
+    if (timelineState.playTimer) {
+        clearInterval(timelineState.playTimer);
+        timelineState.playTimer = null;
+    }
+    timelineState.playing = false;
+    const playBtn = document.getElementById('timeline-play-btn');
+    if (playBtn) {
+        playBtn.classList.remove('active');
+        playBtn.innerHTML = '<i data-lucide="play"></i>';
+        if (window.lucide) lucide.createIcons();
+    }
+}
+
+function refreshTimelineStatusUI(matchCountOverride = null) {
+    const pill = document.getElementById('timeline-active-pill');
+    const countEl = document.getElementById('timeline-match-count');
+    const syncNote = document.getElementById('timeline-filter-sync-note');
+    const modeLabelEl = document.getElementById('timeline-mode-label');
+
+    if (pill) {
+        if (timelineState.spanMode) {
+            const a = Math.min(timelineState.rangeMin, timelineState.rangeMax);
+            const b = Math.max(timelineState.rangeMin, timelineState.rangeMax);
+            pill.textContent = a === b ? `${a}` : `${a} – ${b}`;
+        } else if (timelineState.accumulate) {
+            pill.textContent = `${timelineState.minYear} → ${timelineState.singleYear}`;
+        } else {
+            pill.textContent = `${timelineState.singleYear}`;
+        }
+    }
+
+    if (countEl) {
+        const count = Number.isFinite(matchCountOverride) ? matchCountOverride : getFilteredApprovedSongs().length;
+        const unit = count === 1
+            ? _tr('timeline_song_singular', 'canción')
+            : _tr('timeline_song_plural', 'canciones');
+        countEl.textContent = `${count} ${unit}`;
+    }
+
+    if (syncNote) {
+        const showSync = timelineState.enabled && hasAnyYearFilter();
+        syncNote.textContent = _tr('timeline_year_sync_note', 'El filtro superior de Año queda pausado mientras usas la línea de tiempo.');
+        syncNote.classList.toggle('hidden', !showSync);
+    }
+
+    if (modeLabelEl) {
+        const keyMap = {
+            released: 'timeline_mode_released',
+            referenced: 'timeline_mode_referenced',
+            both: 'timeline_mode_both'
+        };
+        const fallbackMap = {
+            released: 'Lanzada en:',
+            referenced: 'Referencia el año:',
+            both: 'Ambas'
+        };
+        const modeKey = keyMap[timelineState.mode] || 'timeline_mode_released';
+        modeLabelEl.setAttribute('data-i18n', modeKey);
+        modeLabelEl.textContent = _tr(modeKey, fallbackMap[timelineState.mode] || 'Lanzada en:');
+    }
+}
+
+function updateTimelineSliderVisuals() {
+    const minLbl = document.getElementById('timeline-min-label');
+    const maxLbl = document.getElementById('timeline-max-label');
+    const fillEl = document.getElementById('timeline-track-fill');
+    const singleEl = document.getElementById('timeline-single-slider');
+    const rMinEl = document.getElementById('timeline-range-min');
+    const rMaxEl = document.getElementById('timeline-range-max');
+    const accWrap = document.getElementById('timeline-accumulate-wrap');
+    const accCheck = document.getElementById('timeline-check-accumulate');
+
+    const { minYear, maxYear } = timelineState;
+    const span = Math.max(1, maxYear - minYear);
+
+    if (minLbl) minLbl.textContent = `${minYear}`;
+    if (maxLbl) maxLbl.textContent = `${maxYear}`;
+
+    [singleEl, rMinEl, rMaxEl].forEach(inp => {
+        if (!inp) return;
+        inp.min = String(minYear);
+        inp.max = String(maxYear);
+    });
+
+    if (singleEl) {
+        singleEl.value = String(timelineState.singleYear);
+        singleEl.classList.toggle('hidden', timelineState.spanMode);
+    }
+    if (rMinEl && rMaxEl) {
+        rMinEl.value = String(timelineState.rangeMin);
+        rMaxEl.value = String(timelineState.rangeMax);
+        rMinEl.classList.toggle('hidden', !timelineState.spanMode);
+        rMaxEl.classList.toggle('hidden', !timelineState.spanMode);
+        rMinEl.style.zIndex = timelineState.rangeMin >= maxYear - 1 ? '5' : '3';
+        rMaxEl.style.zIndex = '4';
+    }
+
+    if (fillEl) {
+        if (timelineState.spanMode) {
+            const a = Math.min(timelineState.rangeMin, timelineState.rangeMax);
+            const b = Math.max(timelineState.rangeMin, timelineState.rangeMax);
+            const leftPct = ((a - minYear) / span) * 100;
+            const widthPct = ((b - a) / span) * 100;
+            fillEl.style.left = `${leftPct}%`;
+            fillEl.style.width = `${Math.max(0, widthPct)}%`;
+        } else {
+            const pct = ((timelineState.singleYear - minYear) / span) * 100;
+            fillEl.style.left = '0%';
+            fillEl.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+        }
+    }
+
+    if (accCheck) accCheck.disabled = timelineState.spanMode;
+    if (accWrap) accWrap.classList.toggle('is-disabled', timelineState.spanMode);
+
+    document.querySelectorAll('.timeline-mode-option').forEach(btn => {
+        const isCurrent = btn.dataset.timelineMode === timelineState.mode;
+        btn.classList.toggle('active', isCurrent);
+        btn.setAttribute('aria-checked', isCurrent ? 'true' : 'false');
+    });
+}
+
+function refreshTimelineBoundsAndUI(reapplyFilters = true) {
+    const bounds = getTimelineBounds();
+    timelineState.minYear = bounds.minYear;
+    timelineState.maxYear = bounds.maxYear;
+
+    if (!timelineState.initializedSelection) {
+        timelineState.singleYear = bounds.minYear;
+        timelineState.rangeMin = bounds.minYear;
+        timelineState.rangeMax = bounds.maxYear;
+        timelineState.initializedSelection = true;
+    } else {
+        timelineState.singleYear = Math.min(bounds.maxYear, Math.max(bounds.minYear, timelineState.singleYear));
+        timelineState.rangeMin = Math.min(bounds.maxYear, Math.max(bounds.minYear, timelineState.rangeMin));
+        timelineState.rangeMax = Math.min(bounds.maxYear, Math.max(bounds.minYear, timelineState.rangeMax));
+    }
+
+    updateTimelineSliderVisuals();
+    refreshTimelineStatusUI();
+    if (reapplyFilters && timelineState.enabled) {
+        applyActiveSearchFilters({ fitOverview: false });
+    }
+}
+
+window.refreshTimelineUI = function () {
+    updateTimelineSliderVisuals();
+    refreshTimelineStatusUI();
+};
+
+function initTimelineFeature() {
+    const toggleBtn = document.getElementById('floating-btn-timeline');
+    const popover = document.getElementById('timeline-popover');
+    const closeBtn = document.getElementById('timeline-close-btn');
+    const pinBtn = document.getElementById('timeline-pin-btn');
+    const resetPosBtn = document.getElementById('timeline-reset-pos-btn');
+    const dragHandle = document.getElementById('timeline-drag-handle');
+    const resizeHandle = document.getElementById('timeline-resize-handle');
+    const helpBtn = document.getElementById('timeline-help-btn');
+    const helpBox = document.getElementById('timeline-help-box');
+    const playBtn = document.getElementById('timeline-play-btn');
+    const singleEl = document.getElementById('timeline-single-slider');
+    const rMinEl = document.getElementById('timeline-range-min');
+    const rMaxEl = document.getElementById('timeline-range-max');
+    const spanCheck = document.getElementById('timeline-check-span');
+    const accCheck = document.getElementById('timeline-check-accumulate');
+    const modeDropdown = document.getElementById('timeline-mode-dropdown');
+    const modeTrigger = document.getElementById('timeline-mode-trigger');
+    const modeMenu = document.getElementById('timeline-mode-menu');
+
+    if (!toggleBtn || !popover) return;
+
+    const saveTimelineLayout = () => {
+        try {
+            localStorage.setItem(TIMELINE_STORAGE_KEY, JSON.stringify({
+                pinned: timelineState.pinned,
+                enabled: timelineState.pinned ? timelineState.enabled : false,
+                mode: timelineState.mode,
+                spanMode: timelineState.spanMode,
+                accumulate: timelineState.accumulate,
+                singleYear: timelineState.singleYear,
+                rangeMin: timelineState.rangeMin,
+                rangeMax: timelineState.rangeMax,
+                width: timelineState.width,
+                posX: timelineState.posX,
+                posY: timelineState.posY
+            }));
+        } catch (_err) {
+            // Ignora fallo de almacenamiento local si el navegador restringe cuota
+        }
+    };
+
+    const clampTimelineBoxToViewport = () => {
+        if (window.innerWidth <= 720) {
+            popover.classList.remove('is-moved');
+            popover.style.left = '';
+            popover.style.top = '';
+            popover.style.width = '';
+            return;
+        }
+        const mapArea = document.querySelector('.main-map-area');
+        const boundsRect = mapArea ? mapArea.getBoundingClientRect() : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight, width: window.innerWidth };
+        const minW = 330;
+        const maxW = Math.min(780, Math.max(minW, Math.round(boundsRect.width - 36)));
+
+        if (timelineState.width !== null) {
+            timelineState.width = Math.max(minW, Math.min(maxW, Math.round(timelineState.width)));
+            popover.style.width = `${timelineState.width}px`;
+        } else {
+            popover.style.width = '';
+        }
+
+        const hasMoved = (timelineState.posX !== null && timelineState.posY !== null);
+        popover.classList.toggle('is-moved', hasMoved);
+        if (hasMoved) {
+            const boxRect = popover.getBoundingClientRect();
+            const w = boxRect.width || timelineState.width || 472;
+            const h = boxRect.height || 200;
+            const minX = Math.max(12, Math.round(boundsRect.left + 12));
+            const maxX = Math.max(minX, Math.round(window.innerWidth - w - 16));
+            const minY = Math.max(12, Math.round(boundsRect.top + 12));
+            const maxY = Math.max(minY, Math.round(window.innerHeight - h - 16));
+            timelineState.posX = Math.max(minX, Math.min(maxX, Math.round(timelineState.posX)));
+            timelineState.posY = Math.max(minY, Math.min(maxY, Math.round(timelineState.posY)));
+            popover.style.left = `${timelineState.posX}px`;
+            popover.style.top = `${timelineState.posY}px`;
+        } else {
+            popover.style.left = '';
+            popover.style.top = '';
+        }
+
+        if (resetPosBtn) {
+            resetPosBtn.classList.toggle('hidden', !hasMoved);
+        }
+    };
+
+    const syncPinAndLayoutUI = () => {
+        popover.classList.toggle('is-pinned', timelineState.pinned);
+        if (pinBtn) {
+            pinBtn.classList.toggle('active', timelineState.pinned);
+            pinBtn.setAttribute('aria-pressed', timelineState.pinned ? 'true' : 'false');
+        }
+        clampTimelineBoxToViewport();
+    };
+
+    try {
+        const rawSaved = localStorage.getItem(TIMELINE_STORAGE_KEY);
+        if (rawSaved) {
+            const saved = JSON.parse(rawSaved);
+            if (saved && typeof saved === 'object') {
+                if (typeof saved.width === 'number' && Number.isFinite(saved.width)) timelineState.width = saved.width;
+                if (typeof saved.posX === 'number' && typeof saved.posY === 'number') {
+                    timelineState.posX = saved.posX;
+                    timelineState.posY = saved.posY;
+                }
+                if (['released', 'referenced', 'both'].includes(saved.mode)) timelineState.mode = saved.mode;
+                if (typeof saved.spanMode === 'boolean') timelineState.spanMode = saved.spanMode;
+                if (typeof saved.accumulate === 'boolean') timelineState.accumulate = saved.accumulate;
+                if (typeof saved.pinned === 'boolean') timelineState.pinned = saved.pinned;
+                if (typeof saved.singleYear === 'number') timelineState.singleYear = saved.singleYear;
+                if (typeof saved.rangeMin === 'number') timelineState.rangeMin = saved.rangeMin;
+                if (typeof saved.rangeMax === 'number') timelineState.rangeMax = saved.rangeMax;
+                if (timelineState.pinned && saved.enabled) timelineState.enabled = true;
+                if (typeof saved.singleYear === 'number' || typeof saved.rangeMin === 'number') {
+                    timelineState.initializedSelection = true;
+                }
+            }
+        }
+    } catch (_err) {
+        // Ignora estado corrupto en localStorage
+    }
+
+    if (spanCheck) spanCheck.checked = timelineState.spanMode;
+    if (accCheck) accCheck.checked = timelineState.accumulate;
+
+    refreshTimelineBoundsAndUI(false);
+
+    const setTimelineEnabled = (active) => {
+        timelineState.enabled = Boolean(active);
+        if (!timelineState.enabled) {
+            stopTimelinePlayback();
+            if (modeMenu) modeMenu.classList.add('hidden');
+            if (modeTrigger) modeTrigger.setAttribute('aria-expanded', 'false');
+        } else {
+            refreshTimelineBoundsAndUI(false);
+        }
+        toggleBtn.classList.toggle('active', timelineState.enabled);
+        toggleBtn.setAttribute('aria-expanded', timelineState.enabled ? 'true' : 'false');
+        popover.classList.toggle('hidden', !timelineState.enabled);
+        syncPinAndLayoutUI();
+        saveTimelineLayout();
+        applyActiveSearchFilters({ fitOverview: false });
+        if (window.lucide) lucide.createIcons();
+    };
+
+    if (timelineState.enabled) {
+        toggleBtn.classList.add('active');
+        toggleBtn.setAttribute('aria-expanded', 'true');
+        popover.classList.remove('hidden');
+    }
+    syncPinAndLayoutUI();
+
+    toggleBtn.addEventListener('click', () => {
+        if (timelineState.enabled && timelineState.pinned) {
+            popover.animate(
+                [{ transform: 'scale(1)' }, { transform: 'scale(1.02)' }, { transform: 'scale(1)' }],
+                { duration: 220, easing: 'ease-out' }
+            );
+            return;
+        }
+        setTimelineEnabled(!timelineState.enabled);
+    });
+
+    if (closeBtn) {
+        closeBtn.addEventListener('click', () => {
+            timelineState.pinned = false;
+            syncPinAndLayoutUI();
+            setTimelineEnabled(false);
+        });
+    }
+
+    if (pinBtn) {
+        pinBtn.addEventListener('click', () => {
+            timelineState.pinned = !timelineState.pinned;
+            syncPinAndLayoutUI();
+            saveTimelineLayout();
+            if (window.lucide) lucide.createIcons();
+        });
+    }
+
+    if (resetPosBtn) {
+        resetPosBtn.addEventListener('click', () => {
+            timelineState.posX = null;
+            timelineState.posY = null;
+            syncPinAndLayoutUI();
+            saveTimelineLayout();
+        });
+    }
+
+    if (dragHandle) {
+        let draggingBox = false;
+        let dragOffsetX = 0;
+        let dragOffsetY = 0;
+
+        dragHandle.addEventListener('pointerdown', (e) => {
+            if (timelineState.pinned || window.innerWidth <= 720) return;
+            if (e.target.closest('button, input, label, select, a, .timeline-header-actions')) return;
+            const rect = popover.getBoundingClientRect();
+            draggingBox = true;
+            timelineState.posX = rect.left;
+            timelineState.posY = rect.top;
+            dragOffsetX = e.clientX - rect.left;
+            dragOffsetY = e.clientY - rect.top;
+            popover.classList.add('is-moved', 'is-dragging');
+            clampTimelineBoxToViewport();
+            if (dragHandle.setPointerCapture) {
+                try { dragHandle.setPointerCapture(e.pointerId); } catch (_e) {}
+            }
+            e.preventDefault();
+        });
+
+        window.addEventListener('pointermove', (e) => {
+            if (!draggingBox) return;
+            timelineState.posX = e.clientX - dragOffsetX;
+            timelineState.posY = e.clientY - dragOffsetY;
+            clampTimelineBoxToViewport();
+        });
+
+        window.addEventListener('pointerup', () => {
+            if (!draggingBox) return;
+            draggingBox = false;
+            popover.classList.remove('is-dragging');
+            saveTimelineLayout();
+        });
+    }
+
+    if (resizeHandle) {
+        let resizingBox = false;
+        let resizeStartX = 0;
+        let resizeStartW = 472;
+        let resizeIsMoved = false;
+
+        resizeHandle.addEventListener('pointerdown', (e) => {
+            if (timelineState.pinned || window.innerWidth <= 720) return;
+            resizingBox = true;
+            resizeStartX = e.clientX;
+            resizeStartW = popover.getBoundingClientRect().width;
+            resizeIsMoved = popover.classList.contains('is-moved');
+            popover.classList.add('is-dragging');
+            if (resizeHandle.setPointerCapture) {
+                try { resizeHandle.setPointerCapture(e.pointerId); } catch (_e) {}
+            }
+            e.preventDefault();
+            e.stopPropagation();
+        });
+
+        window.addEventListener('pointermove', (e) => {
+            if (!resizingBox) return;
+            const dx = resizeIsMoved ? (e.clientX - resizeStartX) : (resizeStartX - e.clientX);
+            timelineState.width = resizeStartW + dx;
+            clampTimelineBoxToViewport();
+        });
+
+        window.addEventListener('pointerup', () => {
+            if (!resizingBox) return;
+            resizingBox = false;
+            popover.classList.remove('is-dragging');
+            saveTimelineLayout();
+        });
+    }
+
+    window.addEventListener('resize', clampTimelineBoxToViewport);
+
+    if (helpBtn && helpBox) {
+        helpBtn.addEventListener('click', () => {
+            const willOpen = helpBox.classList.contains('hidden');
+            helpBox.classList.toggle('hidden', !willOpen);
+            helpBtn.classList.toggle('active', willOpen);
+            helpBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+            clampTimelineBoxToViewport();
+        });
+    }
+
+    if (singleEl) {
+        singleEl.addEventListener('input', () => {
+            timelineState.singleYear = parseInt(singleEl.value, 10);
+            updateTimelineSliderVisuals();
+            applyActiveSearchFilters({ fitOverview: false });
+            saveTimelineLayout();
+        });
+    }
+
+    if (rMinEl) {
+        rMinEl.addEventListener('input', () => {
+            const val = parseInt(rMinEl.value, 10);
+            timelineState.rangeMin = Math.min(val, timelineState.rangeMax);
+            rMinEl.value = String(timelineState.rangeMin);
+            updateTimelineSliderVisuals();
+            applyActiveSearchFilters({ fitOverview: false });
+            saveTimelineLayout();
+        });
+    }
+
+    if (rMaxEl) {
+        rMaxEl.addEventListener('input', () => {
+            const val = parseInt(rMaxEl.value, 10);
+            timelineState.rangeMax = Math.max(val, timelineState.rangeMin);
+            rMaxEl.value = String(timelineState.rangeMax);
+            updateTimelineSliderVisuals();
+            applyActiveSearchFilters({ fitOverview: false });
+            saveTimelineLayout();
+        });
+    }
+
+    if (spanCheck) {
+        spanCheck.addEventListener('change', () => {
+            timelineState.spanMode = spanCheck.checked;
+            if (timelineState.spanMode && timelineState.rangeMin === timelineState.rangeMax) {
+                timelineState.rangeMin = timelineState.minYear;
+                timelineState.rangeMax = Math.max(timelineState.singleYear, timelineState.minYear + 1);
+            }
+            updateTimelineSliderVisuals();
+            applyActiveSearchFilters({ fitOverview: false });
+            saveTimelineLayout();
+        });
+    }
+
+    if (accCheck) {
+        accCheck.addEventListener('change', () => {
+            timelineState.accumulate = accCheck.checked;
+            updateTimelineSliderVisuals();
+            applyActiveSearchFilters({ fitOverview: false });
+            saveTimelineLayout();
+        });
+    }
+
+    if (modeTrigger && modeMenu) {
+        modeTrigger.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const isOpen = !modeMenu.classList.contains('hidden');
+            modeMenu.classList.toggle('hidden', isOpen);
+            modeTrigger.setAttribute('aria-expanded', !isOpen ? 'true' : 'false');
+        });
+
+        modeMenu.querySelectorAll('.timeline-mode-option').forEach(opt => {
+            opt.addEventListener('click', () => {
+                const nextMode = opt.dataset.timelineMode || 'released';
+                timelineState.mode = nextMode;
+                modeMenu.classList.add('hidden');
+                modeTrigger.setAttribute('aria-expanded', 'false');
+                refreshTimelineBoundsAndUI(true);
+                saveTimelineLayout();
+            });
+        });
+
+        document.addEventListener('click', (e) => {
+            if (modeDropdown && !modeDropdown.contains(e.target)) {
+                modeMenu.classList.add('hidden');
+                modeTrigger.setAttribute('aria-expanded', 'false');
+            }
+        });
+    }
+
+    if (playBtn) {
+        playBtn.addEventListener('click', () => {
+            if (timelineState.playing) {
+                stopTimelinePlayback();
+                return;
+            }
+            if (!timelineState.enabled) {
+                setTimelineEnabled(true);
+            }
+            if (!timelineState.spanMode && timelineState.singleYear >= timelineState.maxYear) {
+                timelineState.singleYear = timelineState.minYear;
+            } else if (timelineState.spanMode && timelineState.rangeMax >= timelineState.maxYear) {
+                timelineState.rangeMax = timelineState.rangeMin;
+            }
+            timelineState.playing = true;
+            playBtn.classList.add('active');
+            playBtn.innerHTML = '<i data-lucide="pause"></i>';
+            if (window.lucide) lucide.createIcons();
+
+            timelineState.playTimer = setInterval(() => {
+                if (timelineState.spanMode) {
+                    if (timelineState.rangeMax >= timelineState.maxYear) {
+                        stopTimelinePlayback();
+                        saveTimelineLayout();
+                        return;
+                    }
+                    timelineState.rangeMax += 1;
+                } else {
+                    if (timelineState.singleYear >= timelineState.maxYear) {
+                        stopTimelinePlayback();
+                        saveTimelineLayout();
+                        return;
+                    }
+                    timelineState.singleYear += 1;
+                }
+                updateTimelineSliderVisuals();
+                applyActiveSearchFilters({ fitOverview: false });
+            }, 500);
+        });
+    }
+}
+
 /* Arranque de la Aplicación */
 
 async function startApp() {
@@ -6676,8 +7064,15 @@ async function startApp() {
     initLeafletMap();
     initNavigation();
     initSearchFeature();
+    initTimelineFeature();
     initMapLocationSearch();
     initSubmissionForm();
+    if (typeof window.initTaxonomyUI === 'function') {
+        window.initTaxonomyUI();
+    }
+    if (typeof window.initPreferencesAndProfileUI === 'function') {
+        window.initPreferencesAndProfileUI();
+    }
     initAdminFilterBar();
     initTerrainFeature();
     renderTerrainPresets();
@@ -6687,7 +7082,6 @@ async function startApp() {
     initEditSongModal();
     initOwnerPanel();
     initHistoryAndConfirmModals();
-    initDraggableResizableLegend();
 
     // Restaurar sesión y aplicar permisos antes de sincronizar con el backend
     await restoreAuthSession();
@@ -6696,6 +7090,9 @@ async function startApp() {
     // Sincronizar datos con el backend REST
     await syncWithBackend();
 
+    if (typeof window.applyUiTranslations === 'function') {
+        window.applyUiTranslations();
+    }
     applyActiveSearchFilters({ fitOverview: false });
 }
 

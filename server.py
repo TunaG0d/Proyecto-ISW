@@ -3,19 +3,102 @@ import socketserver
 import json
 import sqlite3
 import os
+import math
+import shutil
 import hashlib
 import secrets
 import datetime
 import urllib.request
 from urllib.parse import urlparse, parse_qs, quote
 
+from services.taxonomy import (
+    ISO_LANGUAGES,
+    SUPPORTED_UI_LANGS,
+    extract_emergent_candidates,
+    generate_tag_code,
+    get_all_tag_labels,
+    get_localized_tag_fields,
+    normalize_text,
+    resolve_language_iso,
+    resolve_tags_for_submission,
+    seed_taxonomy_tables,
+)
+from services.tag_suggester import LocalTfidfTagSuggester
+from services.seed_songs_catalog import seed_extended_songs
+
+TAG_SUGGESTER = LocalTfidfTagSuggester()
+VALID_AXES = ("eje1_relacion", "eje2_mirada", "eje3_escala", "eje5_paisaje", "eje5_tono", "tematica")
+VALID_CONTRAST_TYPES = ("SIMILAR", "CONTRASTA", "AMBAS")
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def load_env_file(env_path: str):
+    """Carga variables de un archivo .env local sin sobrescribir el entorno del sistema."""
+    if not os.path.exists(env_path):
+        return
+    try:
+        with open(env_path, "r", encoding="utf-8") as fh:
+            for raw_line in fh:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                key = key.strip()
+                val = val.strip().strip('"').strip("'")
+                if key:
+                    os.environ.setdefault(key, val)
+    except Exception:
+        pass
+
+
+load_env_file(os.path.join(BASE_DIR, ".env"))
+
 PORT = int(os.environ.get("PORT", 8000))
-DB_PATH = os.path.join(os.path.dirname(__file__), "database.db")
-BIOMES_PATH = os.path.join(os.path.dirname(__file__), "biomes.json")
+DB_PATH = os.environ.get("DB_PATH") or os.path.join(BASE_DIR, "database.db")
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
 TRANSLATION_CACHE = {}
 
-VALID_PROFILE_TYPES = ("Docente", "Estudiante", "Investigador", "Público General")
+VALID_PROFILE_TYPES = (
+    "Docente",
+    "Estudiante",
+    "Investigador",
+    "Músico / Artista",
+    "Gestor Cultural",
+    "Público General",
+)
 VALID_ROLES = ("user", "moderator", "owner")
+VALID_NAME_DISPLAY_MODES = ("display_name", "username")
+
+
+def get_public_user_label(username: str, display_name: str, name_display_mode: str = "display_name") -> str:
+    """Retorna el identificador público elegido por el usuario (nombre personal o @usuario)."""
+    clean_user = (username or "").strip()
+    clean_disp = (display_name or "").strip()
+    if name_display_mode == "username" and clean_user:
+        return f"@{clean_user}"
+    return clean_disp or (f"@{clean_user}" if clean_user else "Usuario")
+
+
+def verify_google_id_token(id_token: str, expected_client_id: str):
+    """Verifica un token ID de Google Identity Services mediante tokeninfo."""
+    token = (id_token or "").strip()
+    if not token or not expected_client_id:
+        return None
+    url = f"https://oauth2.googleapis.com/tokeninfo?id_token={quote(token)}"
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=6) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("aud") != expected_client_id:
+        return None
+    email_verified = payload.get("email_verified")
+    if str(email_verified).lower() != "true" and email_verified is not True:
+        return None
+    if not payload.get("sub"):
+        return None
+    return payload
 
 def hash_password(password: str, salt: str = None):
     if not salt:
@@ -31,15 +114,26 @@ def verify_password(password: str, stored_hash: str, salt: str) -> bool:
 
 def serialize_user_row(row):
     keys = row.keys()
+    mode = (row['name_display_mode'] if 'name_display_mode' in keys else 'display_name') or 'display_name'
+    if mode not in VALID_NAME_DISPLAY_MODES:
+        mode = 'display_name'
+    g_sub = (row['google_sub'] if 'google_sub' in keys else '') or ''
     return {
         "id": row['id'],
         "username": row['username'],
         "displayName": row['display_name'],
+        "publicName": get_public_user_label(row['username'], row['display_name'], mode),
+        "nameDisplayMode": mode,
         "role": row['role'],
         "profileType": row['profile_type'],
+        "country": (row['country'] if 'country' in keys else '') or '',
+        "isContributor": bool(row['is_contributor']) if 'is_contributor' in keys else False,
         "isVerified": bool(row['is_verified']) if 'is_verified' in keys else False,
         "isBanned": bool(row['is_banned']),
         "banReason": row['ban_reason'] or '',
+        "email": (row['email'] if 'email' in keys else '') or '',
+        "avatarUrl": (row['avatar_url'] if 'avatar_url' in keys else '') or '',
+        "authProvider": "google" if g_sub else "local",
         "createdAt": row['created_at']
     }
 
@@ -65,7 +159,11 @@ def record_activity(
 ):
     if actor_user:
         actor_user_id = actor_user.get('id')
-        actor_name = actor_user.get('displayName', '')
+        actor_name = actor_user.get('publicName') or get_public_user_label(
+            actor_user.get('username', ''),
+            actor_user.get('displayName', ''),
+            actor_user.get('nameDisplayMode', 'display_name'),
+        )
         actor_role = actor_user.get('role', '')
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     before_json = json.dumps(before_obj, ensure_ascii=False) if before_obj is not None else None
@@ -158,6 +256,8 @@ ENRICHED_METADATA = {
         "country": "Chile",
         "climate": "Desértico / Árido",
         "release_year": 1966,
+        "epoch_start": 1907,
+        "epoch_end": 1930,
         "lyrics": (
             "Cuando fui para la pampa\n"
             "llevaba mi corazón\n"
@@ -193,6 +293,8 @@ ENRICHED_METADATA = {
         "country": "Perú",
         "climate": "Desértico / Árido",
         "release_year": 1950,
+        "epoch_start": 1920,
+        "epoch_end": 1940,
         "lyrics": (
             "Déjame que te cuente, limeño,\n"
             "déjame que te diga la gloria\n"
@@ -256,7 +358,29 @@ ENRICHED_METADATA = {
     }
 }
 
+def backup_database_before_migration():
+    """Crea respaldo único previo si la BD existe y aún no contiene la tabla relacional 'tags'."""
+    if not os.path.exists(DB_PATH) or os.path.getsize(DB_PATH) == 0:
+        return None
+    backup_path = f"{DB_PATH}.pre-taxonomy.bak"
+    if os.path.exists(backup_path):
+        return backup_path
+    try:
+        probe = sqlite3.connect(DB_PATH)
+        cur = probe.cursor()
+        cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='tags'")
+        has_tags = cur.fetchone() is not None
+        probe.close()
+        if not has_tags:
+            shutil.copy2(DB_PATH, backup_path)
+            return backup_path
+    except Exception:
+        return None
+    return None
+
+
 def init_db():
+    backup_database_before_migration()
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     
@@ -301,7 +425,15 @@ def init_db():
         ("lyrics", "TEXT"),
         ("language", "TEXT"),
         ("submitted_by_user_id", "INTEGER"),
-        ("submitted_by_name", "TEXT")
+        ("submitted_by_name", "TEXT"),
+        ("author_credits", "TEXT"),
+        ("language_iso", "TEXT"),
+        ("country_iso", "TEXT"),
+        ("region_iso", "TEXT"),
+        ("epoch_start", "INTEGER"),
+        ("epoch_end", "INTEGER"),
+        ("decade_label", "TEXT"),
+        ("personal_reason", "TEXT")
     ]
     for col_name, col_type in migrations:
         if col_name not in existing_cols:
@@ -316,6 +448,12 @@ def init_db():
         salt TEXT NOT NULL,
         role TEXT NOT NULL DEFAULT 'user',
         profile_type TEXT NOT NULL DEFAULT 'Público General',
+        country TEXT NOT NULL DEFAULT '',
+        is_contributor INTEGER NOT NULL DEFAULT 0,
+        name_display_mode TEXT NOT NULL DEFAULT 'display_name',
+        google_sub TEXT,
+        email TEXT DEFAULT '',
+        avatar_url TEXT DEFAULT '',
         is_verified INTEGER NOT NULL DEFAULT 0,
         is_banned INTEGER NOT NULL DEFAULT 0,
         ban_reason TEXT,
@@ -327,6 +465,18 @@ def init_db():
     if "is_verified" not in user_cols:
         cursor.execute("ALTER TABLE users ADD COLUMN is_verified INTEGER NOT NULL DEFAULT 0")
         cursor.execute("UPDATE users SET is_verified = 1 WHERE role IN ('owner', 'moderator')")
+    for ucol_name, ucol_def in (
+        ("country", "TEXT NOT NULL DEFAULT ''"),
+        ("is_contributor", "INTEGER NOT NULL DEFAULT 0"),
+        ("name_display_mode", "TEXT NOT NULL DEFAULT 'display_name'"),
+        ("google_sub", "TEXT"),
+        ("email", "TEXT DEFAULT ''"),
+        ("avatar_url", "TEXT DEFAULT ''"),
+    ):
+        if ucol_name not in user_cols:
+            cursor.execute(f"ALTER TABLE users ADD COLUMN {ucol_name} {ucol_def}")
+    cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL AND google_sub != ''")
+    cursor.execute("UPDATE users SET is_contributor = 1 WHERE is_contributor = 0 AND id IN (SELECT DISTINCT submitted_by_user_id FROM songs WHERE submitted_by_user_id IS NOT NULL)")
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS sessions (
@@ -426,6 +576,71 @@ def init_db():
     for col_name, col_type in report_migrations:
         if col_name not in report_cols:
             cursor.execute(f"ALTER TABLE reports ADD COLUMN {col_name} {col_type}")
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS tags (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code TEXT UNIQUE NOT NULL,
+        axis TEXT NOT NULL,
+        parent_code TEXT,
+        label_es TEXT NOT NULL,
+        label_en TEXT,
+        label_pt TEXT,
+        def_es TEXT,
+        def_en TEXT,
+        def_pt TEXT,
+        keywords TEXT,
+        is_closed INTEGER NOT NULL DEFAULT 1,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        is_system INTEGER NOT NULL DEFAULT 0,
+        created_by_user_id INTEGER,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS song_tags (
+        song_id INTEGER NOT NULL,
+        tag_id INTEGER NOT NULL,
+        source TEXT NOT NULL DEFAULT 'user',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (song_id, tag_id),
+        FOREIGN KEY (song_id) REFERENCES songs(id) ON DELETE CASCADE,
+        FOREIGN KEY (tag_id) REFERENCES tags(id) ON DELETE CASCADE
+    );
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS song_lived_contrast (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        song_id INTEGER NOT NULL,
+        user_id INTEGER,
+        contrast_type TEXT NOT NULL,
+        comment TEXT,
+        lat REAL,
+        lng REAL,
+        is_public INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (song_id) REFERENCES songs(id) ON DELETE CASCADE
+    );
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS emergent_tag_candidates (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        term_normalized TEXT UNIQUE NOT NULL,
+        display_term TEXT NOT NULL,
+        suggested_axis TEXT NOT NULL DEFAULT 'tematica',
+        song_id INTEGER,
+        proposed_by_user_id INTEGER,
+        frequency INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'pending',
+        promoted_tag_code TEXT,
+        reviewed_by_user_id INTEGER,
+        reviewed_at TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
 
     # Cuentas iniciales de demostración / administración (si la tabla está vacía)
     cursor.execute("SELECT COUNT(*) FROM users")
@@ -611,6 +826,8 @@ def init_db():
             country = COALESCE(NULLIF(country, ''), ?),
             climate = COALESCE(NULLIF(climate, ''), ?),
             release_year = COALESCE(release_year, ?),
+            epoch_start = COALESCE(epoch_start, ?),
+            epoch_end = COALESCE(epoch_end, ?),
             lyrics = COALESCE(NULLIF(lyrics, ''), ?),
             language = COALESCE(NULLIF(language, ''), ?)
         WHERE title = ?
@@ -620,19 +837,276 @@ def init_db():
             meta["country"],
             meta["climate"],
             meta["release_year"],
+            meta.get("epoch_start"),
+            meta.get("epoch_end"),
             meta["lyrics"],
             meta.get("language", "Español"),
             title
         ))
 
+    seed_taxonomy_tables(cursor)
+    seed_extended_songs(cursor)
+
     conn.commit()
     conn.close()
+
+
+def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    """Distancia geográfica aproximada en kilómetros entre dos coordenadas WGS84."""
+    r = 6371.0
+    p1 = math.radians(lat1)
+    p2 = math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lng2 - lng1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+
+
+def song_within_radius(row, coords, center_lat: float, center_lng: float, radius_km: float) -> bool:
+    candidates = []
+    if row['lat'] is not None and row['lng'] is not None:
+        candidates.append((float(row['lat']), float(row['lng'])))
+    if isinstance(coords, list):
+        for pt in coords:
+            if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                try:
+                    candidates.append((float(pt[0]), float(pt[1])))
+                except Exception:
+                    pass
+    return any(haversine_km(center_lat, center_lng, p_lat, p_lng) <= radius_km for p_lat, p_lng in candidates)
+
+
+def serialize_songs_with_relations(cursor, rows, current_user=None):
+    """Serializa canciones con sus relaciones M:N de 5 ejes y resumen agregado/privado de contraste."""
+    if not rows:
+        return []
+
+    song_ids = [r['id'] for r in rows]
+    placeholders = ",".join("?" for _ in song_ids)
+
+    cursor.execute(
+        f"""
+        SELECT st.song_id, t.code, t.axis, t.parent_code, t.label_es, t.label_en, t.label_pt
+        FROM song_tags st
+        JOIN tags t ON t.id = st.tag_id
+        WHERE st.song_id IN ({placeholders}) AND t.is_active = 1
+        ORDER BY t.axis, t.id
+        """,
+        song_ids,
+    )
+    tags_by_song = {}
+    for row in cursor.fetchall():
+        sid = row[0]
+        tags_by_song.setdefault(sid, []).append({
+            "code": row[1],
+            "axis": row[2],
+            "parentCode": row[3],
+            "labelEs": row[4],
+            "labelEn": row[5] or row[4],
+            "labelPt": row[6] or row[4],
+            "labels": get_all_tag_labels(row[1], row[4], row[5], row[6]),
+        })
+
+    cursor.execute(
+        f"""
+        SELECT song_id, user_id, contrast_type, comment, lat, lng, is_public, created_at
+        FROM song_lived_contrast
+        WHERE song_id IN ({placeholders})
+        ORDER BY id DESC
+        """,
+        song_ids,
+    )
+    contrast_summary_by_song = {}
+    public_contrasts_by_song = {}
+    my_contrast_by_song = {}
+    cur_uid = current_user.get('id') if current_user else None
+
+    for sid, uid, ctype, ccomment, clat, clng, is_pub, ccreated in cursor.fetchall():
+        summary = contrast_summary_by_song.setdefault(sid, {"SIMILAR": 0, "CONTRASTA": 0, "AMBAS": 0, "total": 0})
+        if ctype in summary:
+            summary[ctype] += 1
+        summary["total"] += 1
+
+        if is_pub:
+            public_contrasts_by_song.setdefault(sid, []).append({
+                "contrastType": ctype,
+                "comment": ccomment or '',
+                "lat": clat,
+                "lng": clng,
+                "createdAt": ccreated,
+            })
+        if cur_uid and uid == cur_uid and sid not in my_contrast_by_song:
+            my_contrast_by_song[sid] = {
+                "contrastType": ctype,
+                "comment": ccomment or '',
+                "lat": clat,
+                "lng": clng,
+                "isPublic": bool(is_pub),
+            }
+
+    submitter_ids = sorted({int(r['submitted_by_user_id']) for r in rows if r['submitted_by_user_id']})
+    submitters_by_id = {}
+    if submitter_ids:
+        u_placeholders = ",".join("?" for _ in submitter_ids)
+        cursor.execute(
+            f"""
+            SELECT id, username, display_name, profile_type, country, is_contributor, name_display_mode, is_verified
+            FROM users
+            WHERE id IN ({u_placeholders})
+            """,
+            submitter_ids,
+        )
+        for urow in cursor.fetchall():
+            submitters_by_id[int(urow[0])] = {
+                "username": urow[1] or "",
+                "displayName": urow[2] or "",
+                "profileType": urow[3] or "Público General",
+                "country": urow[4] or "",
+                "isContributor": bool(urow[5]),
+                "nameDisplayMode": urow[6] or "display_name",
+                "isVerified": bool(urow[7]),
+            }
+
+    serialized = []
+    for r in rows:
+        coords = None
+        if r['coordinates_json']:
+            try:
+                coords = json.loads(r['coordinates_json'])
+            except Exception:
+                coords = None
+
+        rel_tags = tags_by_song.get(r['id'], [])
+        axes_map = {
+            "eje1_relacion": [],
+            "eje2_mirada": [],
+            "eje3_escala": [],
+            "eje5_paisaje": [],
+            "eje5_tono": [],
+            "tematica": [],
+        }
+        tag_codes = []
+        for t in rel_tags:
+            tag_codes.append(t["code"])
+            axes_map.setdefault(t["axis"], []).append(t)
+
+        legacy_tags = [t.strip() for t in r['tags'].split(',')] if r['tags'] else []
+        merged_tags = [t["labelEs"] for t in rel_tags] if rel_tags else legacy_tags
+
+        serialized.append({
+            "id": r['id'],
+            "title": r['title'],
+            "artist": r['artist'],
+            "authorCredits": r['author_credits'] or '',
+            "locality": r['locality'],
+            "geomType": r['geom_type'] or 'point',
+            "lat": r['lat'],
+            "lng": r['lng'],
+            "coordinates": coords,
+            "terrain": r['terrain'],
+            "biome": r['biome'],
+            "tags": merged_tags,
+            "tagCodes": tag_codes,
+            "axes": axes_map,
+            "context": r['context'],
+            "pedagogicalUse": r['pedagogical_use'],
+            "personalReason": r['personal_reason'] or '',
+            "ytLink": r['yt_link'],
+            "status": r['status'],
+            "moderationNote": r['moderation_note'],
+            "genre": r['genre'] or '',
+            "subgenre": r['subgenre'] or '',
+            "country": r['country'] or '',
+            "countryIso": r['country_iso'] or '',
+            "regionIso": r['region_iso'] or '',
+            "climate": r['climate'] or '',
+            "releaseYear": r['release_year'],
+            "epochStart": r['epoch_start'],
+            "epochEnd": r['epoch_end'],
+            "decadeLabel": r['decade_label'] or '',
+            "lyrics": r['lyrics'] or '',
+            "language": r['language'] or '',
+            "languageIso": r['language_iso'] or '',
+            "livedContrastSummary": contrast_summary_by_song.get(r['id'], {"SIMILAR": 0, "CONTRASTA": 0, "AMBAS": 0, "total": 0}),
+            "publicContrasts": public_contrasts_by_song.get(r['id'], []),
+            "myContrast": my_contrast_by_song.get(r['id']),
+            "submittedByUserId": r['submitted_by_user_id'],
+            "submittedByName": (
+                f"{get_public_user_label(submitters_by_id[r['submitted_by_user_id']]['username'], submitters_by_id[r['submitted_by_user_id']]['displayName'], submitters_by_id[r['submitted_by_user_id']]['nameDisplayMode'])} ({submitters_by_id[r['submitted_by_user_id']]['profileType']})"
+                if r['submitted_by_user_id'] in submitters_by_id
+                else (r['submitted_by_name'] or '')
+            ),
+            "submittedByCountry": (
+                submitters_by_id[r['submitted_by_user_id']]['country']
+                if r['submitted_by_user_id'] in submitters_by_id else ''
+            ),
+            "submittedByIsContributor": (
+                submitters_by_id[r['submitted_by_user_id']]['isContributor']
+                if r['submitted_by_user_id'] in submitters_by_id else False
+            ),
+            "submittedByVerified": (
+                submitters_by_id[r['submitted_by_user_id']]['isVerified']
+                if r['submitted_by_user_id'] in submitters_by_id else False
+            ),
+            "createdAt": r['created_at'],
+        })
+
+    return serialized
+
+
+def upsert_emergent_candidates(cursor, song_id: int, user_id: int, texts: list):
+    cursor.execute("SELECT label_es, label_en, label_pt FROM tags")
+    known = set()
+    for les, len_, lpt in cursor.fetchall():
+        for lbl in (les, len_, lpt):
+            n = normalize_text(lbl)
+            if n:
+                known.add(n)
+
+    combined = " ".join(str(t or "") for t in texts)
+    for term in extract_emergent_candidates(combined, known, limit=4):
+        cursor.execute(
+            """
+            INSERT INTO emergent_tag_candidates (term_normalized, display_term, suggested_axis, song_id, proposed_by_user_id, frequency, status)
+            VALUES (?, ?, 'tematica', ?, ?, 1, 'pending')
+            ON CONFLICT(term_normalized) DO UPDATE SET
+                frequency = emergent_tag_candidates.frequency + 1
+            """,
+            (term, term, song_id, user_id),
+        )
+
+
+def collect_requested_tag_items(body: dict):
+    """Extrae etiquetas solicitadas desde tagCodes, axes y (si aplica) tags."""
+    items = []
+    used_structured = False
+
+    if isinstance(body.get('tagCodes'), list):
+        used_structured = True
+        items.extend(body['tagCodes'])
+
+    axes_obj = body.get('axes')
+    if isinstance(axes_obj, dict):
+        used_structured = True
+        for val in axes_obj.values():
+            if isinstance(val, list):
+                items.extend(val)
+
+    enforce_closed = bool(body.get('enforceClosedTags')) or used_structured
+    raw_tags = body.get('tags')
+    if isinstance(raw_tags, list):
+        items.extend(raw_tags)
+    elif isinstance(raw_tags, str) and raw_tags.strip():
+        items.extend([t.strip() for t in raw_tags.split(',') if t.strip()])
+
+    return items, enforce_closed
+
 
 class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
     def end_headers(self):
         # Cabeceras CORS y desactivación de caché para archivos del cliente
         self.send_header('Access-Control-Allow-Origin', '*')
-        self.send_header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
+        self.send_header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
         self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization')
         req_path = urlparse(self.path).path
         if req_path in ('', '/', '/index.html') or req_path.endswith(('.html', '.js', '.css')):
@@ -705,7 +1179,15 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         path = parsed.path
         query = parse_qs(parsed.query)
 
-        if path == "/api/auth/me":
+        if path == "/api/health":
+            self.handle_health()
+        elif path == "/api/tags":
+            self.handle_get_tags(query)
+        elif path == "/api/tags/candidates":
+            self.handle_get_tag_candidates(query)
+        elif path == "/api/auth/config":
+            self.handle_auth_config()
+        elif path == "/api/auth/me":
             self.handle_auth_me()
         elif path == "/api/songs":
             self.handle_get_songs(query)
@@ -727,8 +1209,6 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             self.handle_get_users(query)
         elif path == "/api/audit":
             self.handle_get_global_audit(query)
-        elif path == "/api/biomes":
-            self.handle_get_biomes()
         elif path == "/api/stats":
             self.handle_get_stats()
         else:
@@ -750,6 +1230,8 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             self.handle_auth_register(body)
         elif path == "/api/auth/login":
             self.handle_auth_login(body)
+        elif path == "/api/auth/google":
+            self.handle_auth_google(body)
         elif path == "/api/auth/logout":
             self.handle_auth_logout()
         elif path == "/api/songs":
@@ -766,21 +1248,46 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             self.handle_revert_audit(log_id)
         elif path == "/api/translate":
             self.handle_translate(body)
+        elif path == "/api/tags/suggest":
+            self.handle_suggest_tags(body)
+        elif path == "/api/tags":
+            self.handle_create_tag(body)
+        elif path.startswith("/api/tags/candidates/") and path.endswith("/review"):
+            parts = path.split("/")
+            cand_id = parts[4]
+            self.handle_review_tag_candidate(cand_id, body)
+        else:
+            self.send_error(404, "Endpoint no encontrado")
+
+    def _read_json_body(self):
+        content_length = int(self.headers.get('Content-Length', 0))
+        raw_data = self.rfile.read(content_length)
+        try:
+            return json.loads(raw_data.decode('utf-8')) if raw_data else {}
+        except Exception:
+            return {}
+
+    def do_PATCH(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        body = self._read_json_body()
+        if path == "/api/auth/profile":
+            self.handle_update_own_profile(body)
+        elif path.startswith("/api/tags/"):
+            parts = path.split("/")
+            tag_id = parts[3]
+            self.handle_update_tag(tag_id, body)
         else:
             self.send_error(404, "Endpoint no encontrado")
 
     def do_PUT(self):
         parsed = urlparse(self.path)
         path = parsed.path
-        content_length = int(self.headers.get('Content-Length', 0))
-        put_data = self.rfile.read(content_length)
+        body = self._read_json_body()
 
-        try:
-            body = json.loads(put_data.decode('utf-8')) if put_data else {}
-        except Exception:
-            body = {}
-
-        if path.startswith("/api/songs/") and path.endswith("/moderate"):
+        if path == "/api/auth/profile":
+            self.handle_update_own_profile(body)
+        elif path.startswith("/api/songs/") and path.endswith("/moderate"):
             parts = path.split("/")
             song_id = parts[3]
             self.handle_moderate_song(song_id, body)
@@ -788,6 +1295,10 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             parts = path.split("/")
             song_id = parts[3]
             self.handle_update_song(song_id, body)
+        elif path.startswith("/api/tags/"):
+            parts = path.split("/")
+            tag_id = parts[3]
+            self.handle_update_tag(tag_id, body)
         elif path.startswith("/api/comments/"):
             parts = path.split("/")
             comment_id = parts[3]
@@ -826,6 +1337,16 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         else:
             self.send_error(404, "Endpoint no encontrado")
 
+    def handle_auth_config(self):
+        cid = (os.environ.get("GOOGLE_CLIENT_ID") or GOOGLE_CLIENT_ID or "").strip()
+        self.send_json_response({
+            "success": True,
+            "googleEnabled": bool(cid),
+            "googleClientId": cid,
+            "validProfileTypes": list(VALID_PROFILE_TYPES),
+            "validNameDisplayModes": list(VALID_NAME_DISPLAY_MODES),
+        })
+
     def handle_auth_me(self):
         user = self.get_current_user()
         self.send_json_response({"success": True, "user": user})
@@ -835,6 +1356,11 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         display_name = (body.get('displayName') or '').strip()
         password = (body.get('password') or '').strip()
         profile_type = (body.get('profileType') or 'Público General').strip()
+        country = (body.get('country') or '').strip()[:80]
+        is_contributor = 1 if body.get('isContributor') else 0
+        name_display_mode = (body.get('nameDisplayMode') or 'display_name').strip()
+        if name_display_mode not in VALID_NAME_DISPLAY_MODES:
+            name_display_mode = 'display_name'
 
         if len(username) < 3 or not all(c.isalnum() or c in '._-' for c in username):
             self.send_json_response({"success": False, "error": "El usuario debe tener al menos 3 caracteres (letras, números, . _ -)."}, status=400)
@@ -854,8 +1380,11 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         cursor = conn.cursor()
         try:
             cursor.execute(
-                "INSERT INTO users (username, display_name, password_hash, salt, role, profile_type) VALUES (?, ?, ?, ?, 'user', ?)",
-                (username, display_name, phash, salt, profile_type)
+                """
+                INSERT INTO users (username, display_name, password_hash, salt, role, profile_type, country, is_contributor, name_display_mode)
+                VALUES (?, ?, ?, ?, 'user', ?, ?, ?, ?)
+                """,
+                (username, display_name, phash, salt, profile_type, country, is_contributor, name_display_mode)
             )
             user_id = cursor.lastrowid
             token = secrets.token_urlsafe(32)
@@ -870,6 +1399,169 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             return
         conn.close()
         self.send_json_response({"success": True, "token": token, "user": user_obj}, status=201)
+
+    def handle_update_own_profile(self, body):
+        user = self.require_auth(('user', 'moderator', 'owner'))
+        if not user:
+            return
+
+        display_name = (body.get('displayName') if 'displayName' in body else user['displayName']) or ''
+        display_name = str(display_name).strip()[:100]
+        if len(display_name) < 2:
+            self.send_json_response({"success": False, "error": "El nombre de registro debe tener al menos 2 caracteres."}, status=400)
+            return
+
+        profile_type = (body.get('profileType') if 'profileType' in body else user['profileType']) or 'Público General'
+        profile_type = str(profile_type).strip()
+        if profile_type not in VALID_PROFILE_TYPES:
+            self.send_json_response({"success": False, "error": "Cargo o perfil comunitario inválido."}, status=400)
+            return
+
+        country = (body.get('country') if 'country' in body else user.get('country', '')) or ''
+        country = str(country).strip()[:80]
+
+        name_display_mode = (body.get('nameDisplayMode') if 'nameDisplayMode' in body else user.get('nameDisplayMode', 'display_name')) or 'display_name'
+        name_display_mode = str(name_display_mode).strip()
+        if name_display_mode not in VALID_NAME_DISPLAY_MODES:
+            self.send_json_response({"success": False, "error": "Modo de visualización inválido ('display_name' o 'username')."}, status=400)
+            return
+
+        is_contributor = (1 if bool(body['isContributor']) else 0) if 'isContributor' in body else (1 if user.get('isContributor') else 0)
+
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            UPDATE users
+            SET display_name = ?, profile_type = ?, country = ?, is_contributor = ?, name_display_mode = ?
+            WHERE id = ?
+            """,
+            (display_name, profile_type, country, is_contributor, name_display_mode, user['id']),
+        )
+        cursor.execute("SELECT * FROM users WHERE id = ?", (user['id'],))
+        updated_row = cursor.fetchone()
+        updated_user = serialize_user_row(updated_row)
+
+        record_activity(
+            cursor,
+            category='account',
+            action_type='profile_update',
+            actor_user=updated_user,
+            subject_user_id=user['id'],
+            subject_name=updated_user['publicName'],
+            target_type='user',
+            target_id=user['id'],
+            target_label=f"@{updated_user['username']}",
+            summary=f"Actualizó su perfil ({updated_user['profileType']}" + (f", {country}" if country else "") + f", muestra: {updated_user['publicName']})",
+            before_obj={
+                "displayName": user.get("displayName", ""),
+                "profileType": user.get("profileType", ""),
+                "country": user.get("country", ""),
+                "isContributor": bool(user.get("isContributor", False)),
+                "nameDisplayMode": user.get("nameDisplayMode", "display_name"),
+            },
+            after_obj={
+                "displayName": updated_user["displayName"],
+                "profileType": updated_user["profileType"],
+                "country": updated_user["country"],
+                "isContributor": updated_user["isContributor"],
+                "nameDisplayMode": updated_user["nameDisplayMode"],
+            },
+            reversible=False,
+        )
+        conn.commit()
+        conn.close()
+        self.send_json_response({
+            "success": True,
+            "message": "Perfil actualizado correctamente.",
+            "user": updated_user,
+        })
+
+    def handle_auth_google(self, body):
+        client_id = (os.environ.get("GOOGLE_CLIENT_ID") or GOOGLE_CLIENT_ID or "").strip()
+        if not client_id:
+            self.send_json_response({
+                "success": False,
+                "error": "Inicio de sesión con Google aún no configurado en el servidor (define GOOGLE_CLIENT_ID en .env).",
+            }, status=503)
+            return
+
+        credential = (body.get("credential") or "").strip()
+        if not credential:
+            self.send_json_response({"success": False, "error": "Falta el token de Google."}, status=400)
+            return
+
+        try:
+            claims = verify_google_id_token(credential, client_id)
+        except Exception:
+            claims = None
+
+        if not claims:
+            self.send_json_response({"success": False, "error": "No se pudo validar el acceso con Google."}, status=401)
+            return
+
+        g_sub = str(claims.get("sub") or "").strip()
+        g_email = str(claims.get("email") or "").strip().lower()
+        g_name = str(claims.get("name") or (g_email.split("@")[0] if "@" in g_email else "Usuario Google")).strip()[:100]
+        g_pic = str(claims.get("picture") or "").strip()[:500]
+
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM users WHERE google_sub = ?", (g_sub,))
+        row = cursor.fetchone()
+
+        if row is None:
+            base_slug = g_email.split("@")[0] if "@" in g_email else g_name
+            sanitized = "".join(c if (c.isalnum() or c in "._-") else "_" for c in base_slug.lower()).strip("._-")
+            if len(sanitized) < 3:
+                sanitized = f"google_{g_sub[-6:]}"
+            candidate = sanitized[:24]
+            suffix = 1
+            while True:
+                cursor.execute("SELECT 1 FROM users WHERE username = ?", (candidate,))
+                if not cursor.fetchone():
+                    break
+                suffix += 1
+                candidate = f"{sanitized[:18]}_{suffix}"
+
+            profile_type = (body.get("profileType") or "Público General").strip()
+            if profile_type not in VALID_PROFILE_TYPES:
+                profile_type = "Público General"
+            country = (body.get("country") or "").strip()[:80]
+            phash, salt = hash_password(secrets.token_hex(24))
+            cursor.execute(
+                """
+                INSERT INTO users (username, display_name, password_hash, salt, role, profile_type, country, is_contributor, name_display_mode, google_sub, email, avatar_url)
+                VALUES (?, ?, ?, ?, 'user', ?, ?, 0, 'display_name', ?, ?, ?)
+                """,
+                (candidate, g_name, phash, salt, profile_type, country, g_sub, g_email, g_pic),
+            )
+            uid = cursor.lastrowid
+            cursor.execute("SELECT * FROM users WHERE id = ?", (uid,))
+            row = cursor.fetchone()
+        else:
+            cursor.execute(
+                "UPDATE users SET email = COALESCE(NULLIF(?, ''), email), avatar_url = COALESCE(NULLIF(?, ''), avatar_url) WHERE id = ?",
+                (g_email, g_pic, row['id']),
+            )
+            cursor.execute("SELECT * FROM users WHERE id = ?", (row['id'],))
+            row = cursor.fetchone()
+
+        if row['is_banned']:
+            reason = row['ban_reason'] or 'Incumplimiento de las normas comunitarias.'
+            conn.close()
+            self.send_json_response({"success": False, "error": f"Cuenta suspendida: {reason}"}, status=403)
+            return
+
+        token = secrets.token_urlsafe(32)
+        expires_at = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=7)).isoformat()
+        cursor.execute("INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)", (token, row['id'], expires_at))
+        conn.commit()
+        user_obj = serialize_user_row(row)
+        conn.close()
+        self.send_json_response({"success": True, "token": token, "user": user_obj})
 
     def handle_auth_login(self, body):
         username = (body.get('username') or '').strip().lower()
@@ -920,6 +1612,17 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         search = query.get('search', [None])[0]
         biome = query.get('biome', [None])[0]
         tag = query.get('tag', [None])[0]
+        tag_codes_raw = query.get('tagCodes', [None])[0]
+        epoch_from_raw = query.get('epochFrom', [None])[0]
+        epoch_to_raw = query.get('epochTo', [None])[0]
+        year_from_raw = query.get('yearFrom', [None])[0]
+        year_to_raw = query.get('yearTo', [None])[0]
+        language_iso = (query.get('languageIso', [None])[0] or '').strip().lower()
+        country_iso = (query.get('countryIso', [None])[0] or '').strip().upper()
+        contrast_filter = (query.get('contrast', [None])[0] or '').strip().upper()
+        lat_raw = query.get('lat', [None])[0]
+        lng_raw = query.get('lng', [None])[0]
+        radius_raw = query.get('radiusKm', [None])[0]
 
         current_user = self.get_current_user()
         is_staff = bool(current_user and current_user['role'] in ('moderator', 'owner'))
@@ -955,8 +1658,54 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             params.extend([f"%{biome}%", f"%{biome}%"])
 
         if tag and tag != 'all':
-            sql += " AND tags LIKE ?"
-            params.append(f"%{tag}%")
+            sql += " AND (tags LIKE ? OR EXISTS (SELECT 1 FROM song_tags st JOIN tags t ON t.id = st.tag_id WHERE st.song_id = songs.id AND (t.code = ? OR LOWER(t.label_es) = LOWER(?))))"
+            params.extend([f"%{tag}%", tag.strip().upper(), tag.strip()])
+
+        if tag_codes_raw:
+            requested_codes = [c.strip().upper() for c in tag_codes_raw.split(',') if c.strip()]
+            for code in requested_codes:
+                sql += " AND EXISTS (SELECT 1 FROM song_tags st JOIN tags t ON t.id = st.tag_id WHERE st.song_id = songs.id AND t.code = ? AND t.is_active = 1)"
+                params.append(code)
+
+        if epoch_from_raw:
+            try:
+                ef = int(epoch_from_raw)
+                sql += " AND COALESCE(epoch_end, epoch_start, release_year) >= ?"
+                params.append(ef)
+            except Exception:
+                pass
+        if epoch_to_raw:
+            try:
+                et = int(epoch_to_raw)
+                sql += " AND COALESCE(epoch_start, epoch_end, release_year) <= ?"
+                params.append(et)
+            except Exception:
+                pass
+
+        if year_from_raw:
+            try:
+                sql += " AND release_year >= ?"
+                params.append(int(year_from_raw))
+            except Exception:
+                pass
+        if year_to_raw:
+            try:
+                sql += " AND release_year <= ?"
+                params.append(int(year_to_raw))
+            except Exception:
+                pass
+
+        if language_iso:
+            sql += " AND LOWER(COALESCE(language_iso, '')) = ?"
+            params.append(language_iso)
+
+        if country_iso:
+            sql += " AND UPPER(COALESCE(country_iso, '')) = ?"
+            params.append(country_iso)
+
+        if contrast_filter in VALID_CONTRAST_TYPES:
+            sql += " AND EXISTS (SELECT 1 FROM song_lived_contrast slc WHERE slc.song_id = songs.id AND slc.contrast_type = ?)"
+            params.append(contrast_filter)
 
         sql += " ORDER BY id DESC"
 
@@ -966,48 +1715,31 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         cursor.execute(sql, params)
         rows = cursor.fetchall()
 
-        songs = []
-        for r in rows:
-            coords = None
-            if r['coordinates_json']:
-                try:
-                    coords = json.loads(r['coordinates_json'])
-                except Exception:
+        if lat_raw and lng_raw and radius_raw:
+            try:
+                c_lat = float(lat_raw)
+                c_lng = float(lng_raw)
+                rad_km = float(radius_raw)
+                filtered_rows = []
+                for r in rows:
                     coords = None
+                    if r['coordinates_json']:
+                        try:
+                            coords = json.loads(r['coordinates_json'])
+                        except Exception:
+                            coords = None
+                    if song_within_radius(r, coords, c_lat, c_lng, rad_km):
+                        filtered_rows.append(r)
+                rows = filtered_rows
+            except Exception:
+                pass
 
-            songs.append({
-                "id": r['id'],
-                "title": r['title'],
-                "artist": r['artist'],
-                "locality": r['locality'],
-                "geomType": r['geom_type'] or 'point',
-                "lat": r['lat'],
-                "lng": r['lng'],
-                "coordinates": coords,
-                "terrain": r['terrain'],
-                "biome": r['biome'],
-                "tags": [t.strip() for t in r['tags'].split(',')] if r['tags'] else [],
-                "context": r['context'],
-                "pedagogicalUse": r['pedagogical_use'],
-                "ytLink": r['yt_link'],
-                "status": r['status'],
-                "moderationNote": r['moderation_note'],
-                "genre": r['genre'] or '',
-                "subgenre": r['subgenre'] or '',
-                "country": r['country'] or '',
-                "climate": r['climate'] or '',
-                "releaseYear": r['release_year'],
-                "lyrics": r['lyrics'] or '',
-                "language": r['language'] or '',
-                "submittedByUserId": r['submitted_by_user_id'],
-                "submittedByName": r['submitted_by_name'] or '',
-                "createdAt": r['created_at']
-            })
-
+        songs = serialize_songs_with_relations(cursor, rows, current_user=current_user)
         conn.close()
         self.send_json_response({"success": True, "count": len(songs), "songs": songs})
 
     def handle_get_song(self, song_id):
+        current_user = self.get_current_user()
         conn = sqlite3.connect(DB_PATH)
         conn.row_factory = sqlite3.Row
         cursor = conn.cursor()
@@ -1017,13 +1749,6 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             conn.close()
             self.send_json_response({"success": False, "error": "Canción no encontrada"}, status=404)
             return
-
-        coords = None
-        if row['coordinates_json']:
-            try:
-                coords = json.loads(row['coordinates_json'])
-            except Exception:
-                coords = None
 
         cursor.execute("SELECT * FROM comments WHERE song_id = ? ORDER BY id ASC", (song_id,))
         comments_rows = cursor.fetchall()
@@ -1035,33 +1760,8 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             "createdAt": c['created_at']
         } for c in comments_rows]
 
-        song_data = {
-            "id": row['id'],
-            "title": row['title'],
-            "artist": row['artist'],
-            "locality": row['locality'],
-            "geomType": row['geom_type'] or 'point',
-            "lat": row['lat'],
-            "lng": row['lng'],
-            "coordinates": coords,
-            "terrain": row['terrain'],
-            "biome": row['biome'],
-            "tags": [t.strip() for t in row['tags'].split(',')] if row['tags'] else [],
-            "context": row['context'],
-            "pedagogicalUse": row['pedagogical_use'],
-            "ytLink": row['yt_link'],
-            "status": row['status'],
-            "moderationNote": row['moderation_note'],
-            "genre": row['genre'] or '',
-            "subgenre": row['subgenre'] or '',
-            "country": row['country'] or '',
-            "climate": row['climate'] or '',
-            "releaseYear": row['release_year'],
-            "lyrics": row['lyrics'] or '',
-            "language": row['language'] or '',
-            "createdAt": row['created_at'],
-            "comments": comments
-        }
+        song_data = serialize_songs_with_relations(cursor, [row], current_user=current_user)[0]
+        song_data["comments"] = comments
         conn.close()
         self.send_json_response({"success": True, "song": song_data})
 
@@ -1087,37 +1787,107 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         coordinates_json = json.dumps(coordinates) if coordinates else None
         terrain = body.get('terrain', '')
         biome = body.get('biome', '')
-        tags = body.get('tags', '')
-        if isinstance(tags, list):
-            tags = ", ".join(tags)
         pedagogical_use = body.get('pedagogicalUse', '')
+        personal_reason = (body.get('personalReason') or '').strip()
+        author_credits = (body.get('authorCredits') or '').strip()
         genre = body.get('genre', '').strip()
         subgenre = body.get('subgenre', '').strip()
         country = body.get('country', '').strip()
+        country_iso = (body.get('countryIso') or '').strip().upper()
+        region_iso = (body.get('regionIso') or '').strip().upper()
         climate = body.get('climate', '').strip()
         lyrics = body.get('lyrics', '').strip()
         language = body.get('language', '').strip()
-        release_year_raw = body.get('releaseYear', None)
-        try:
-            release_year = int(release_year_raw) if release_year_raw not in (None, '') else None
-        except Exception:
-            release_year = None
+        language_iso = (body.get('languageIso') or '').strip().lower() or resolve_language_iso(language)
+        decade_label = (body.get('decadeLabel') or '').strip()
+
+        def parse_optional_int(val):
+            try:
+                return int(val) if val not in (None, '') else None
+            except Exception:
+                return None
+
+        release_year = parse_optional_int(body.get('releaseYear', None))
+        epoch_start = parse_optional_int(body.get('epochStart', None))
+        epoch_end = parse_optional_int(body.get('epochEnd', None))
+
+        requested_tags, enforce_closed = collect_requested_tag_items(body)
+        allow_auto_create = bool(body.get('autoCreateTags')) and user['role'] in ('moderator', 'owner')
 
         conn = sqlite3.connect(DB_PATH)
         cursor = conn.cursor()
+
+        resolved_tags, rejected_tags = resolve_tags_for_submission(
+            cursor,
+            requested_tags,
+            user_role=user['role'],
+            allow_auto_create=allow_auto_create,
+            user_id=user['id'],
+        )
+        if rejected_tags and enforce_closed:
+            conn.close()
+            self.send_json_response({
+                "success": False,
+                "error": f"Solo se permiten etiquetas cerradas del catálogo oficial. No válidas: {', '.join(rejected_tags)}",
+                "rejectedTags": rejected_tags
+            }, status=400)
+            return
+
+        if resolved_tags:
+            tags_str = ", ".join(t["label_es"] for t in resolved_tags)
+        else:
+            raw_tags = body.get('tags', '')
+            tags_str = ", ".join(raw_tags) if isinstance(raw_tags, list) else str(raw_tags or '')
+
         cursor.execute("""
         INSERT INTO songs (
-            title, artist, locality, geom_type, lat, lng, coordinates_json, terrain, biome, tags,
-            context, pedagogical_use, yt_link, status, genre, subgenre, country, climate, release_year,
-            lyrics, language, submitted_by_user_id, submitted_by_name
+            title, artist, author_credits, locality, geom_type, lat, lng, coordinates_json, terrain, biome, tags,
+            context, pedagogical_use, personal_reason, yt_link, status, genre, subgenre, country, country_iso, region_iso,
+            climate, release_year, epoch_start, epoch_end, decade_label, lyrics, language, language_iso,
+            submitted_by_user_id, submitted_by_name
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
-            title, artist, locality, geom_type, lat, lng, coordinates_json, terrain, biome, tags,
-            context, pedagogical_use, yt_link, genre, subgenre, country, climate, release_year,
-            lyrics, language, user['id'], f"{user['displayName']} ({user['profileType']})"
+            title, artist, author_credits, locality, geom_type, lat, lng, coordinates_json, terrain, biome, tags_str,
+            context, pedagogical_use, personal_reason, yt_link, genre, subgenre, country, country_iso, region_iso,
+            climate, release_year, epoch_start, epoch_end, decade_label, lyrics, language, language_iso,
+            user['id'], f"{get_public_user_label(user['username'], user['displayName'], user.get('nameDisplayMode', 'display_name'))} ({user['profileType']})"
         ))
         new_id = cursor.lastrowid
+        cursor.execute("UPDATE users SET is_contributor = 1 WHERE id = ?", (user['id'],))
+
+        for tinfo in resolved_tags:
+            cursor.execute(
+                "INSERT OR IGNORE INTO song_tags (song_id, tag_id, source) VALUES (?, ?, ?)",
+                (new_id, tinfo["id"], "user" if user['role'] == 'user' else "staff"),
+            )
+
+        # Contraste con lugares vividos (Eje 4b): privado por defecto (is_public = 0)
+        lived = body.get('livedContrast')
+        if isinstance(lived, dict):
+            ctype = (lived.get('contrastType') or '').strip().upper()
+            if ctype in VALID_CONTRAST_TYPES:
+                c_lat = None
+                c_lng = None
+                try:
+                    if lived.get('lat') not in (None, ''):
+                        c_lat = float(lived['lat'])
+                    if lived.get('lng') not in (None, ''):
+                        c_lng = float(lived['lng'])
+                except Exception:
+                    c_lat, c_lng = None, None
+                is_pub = 1 if bool(lived.get('isPublic', False)) else 0
+                cursor.execute(
+                    """
+                    INSERT INTO song_lived_contrast (song_id, user_id, contrast_type, comment, lat, lng, is_public)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (new_id, user['id'], ctype, (lived.get('comment') or '').strip(), c_lat, c_lng, is_pub),
+                )
+
+        # Extraer términos candidatos desde respuestas abiertas para curaduría de Moderador/Owner
+        upsert_emergent_candidates(cursor, new_id, user['id'], [context, personal_reason])
+
         record_activity(
             cursor,
             category='contribution',
@@ -1129,7 +1899,10 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             target_id=new_id,
             target_label=f"{title} — {artist}",
             summary=f"Envió una nueva contribución musical: {title} ({artist})",
-            after_obj={"title": title, "artist": artist, "locality": locality, "biome": biome, "status": "pending"},
+            after_obj={
+                "title": title, "artist": artist, "locality": locality,
+                "biome": biome, "tagCodes": [t["code"] for t in resolved_tags], "status": "pending"
+            },
             reversible=False
         )
         conn.commit()
@@ -1138,7 +1911,8 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         self.send_json_response({
             "success": True,
             "message": "Propuesta enviada con éxito. Será revisada por un moderador antes de publicarse en el mapa.",
-            "songId": new_id
+            "songId": new_id,
+            "tagCodes": [t["code"] for t in resolved_tags]
         }, status=201)
 
     def handle_moderate_song(self, song_id, body):
@@ -1229,15 +2003,39 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             return body[key].strip() if key in body and isinstance(body[key], str) else (body[key] if key in body else existing[col])
 
         tags = existing['tags']
-        if 'tags' in body:
-            tags = ", ".join(body['tags']) if isinstance(body['tags'], list) else str(body['tags'] or '').strip()
+        resolved_tags = None
+        if 'tagCodes' in body or 'axes' in body or 'tags' in body:
+            req_tags, _ = collect_requested_tag_items(body)
+            resolved_tags, _ = resolve_tags_for_submission(
+                cursor,
+                req_tags,
+                user_role=user['role'],
+                allow_auto_create=bool(body.get('autoCreateTags', True)),
+                user_id=user['id'],
+            )
+            if resolved_tags:
+                tags = ", ".join(t["label_es"] for t in resolved_tags)
+            elif 'tags' in body:
+                tags = ", ".join(body['tags']) if isinstance(body['tags'], list) else str(body['tags'] or '').strip()
 
-        release_year = existing['release_year']
-        if 'releaseYear' in body:
+        def parse_int_or_existing(key, col):
+            if key not in body:
+                return existing[col]
             try:
-                release_year = int(body['releaseYear']) if body['releaseYear'] not in (None, '') else None
+                return int(body[key]) if body[key] not in (None, '') else None
             except Exception:
-                release_year = existing['release_year']
+                return existing[col]
+
+        release_year = parse_int_or_existing('releaseYear', 'release_year')
+        epoch_start = parse_int_or_existing('epochStart', 'epoch_start')
+        epoch_end = parse_int_or_existing('epochEnd', 'epoch_end')
+        language_val = pick('language', 'language')
+        language_iso = (body.get('languageIso') or existing['language_iso'] or resolve_language_iso(language_val) or '').strip().lower()
+        country_iso = (body.get('countryIso') or existing['country_iso'] or '').strip().upper()
+        region_iso = (body.get('regionIso') or existing['region_iso'] or '').strip().upper()
+        decade_label = pick('decadeLabel', 'decade_label')
+        author_credits = pick('authorCredits', 'author_credits')
+        personal_reason = pick('personalReason', 'personal_reason')
 
         lat = existing['lat']
         lng = existing['lng']
@@ -1268,23 +2066,30 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             "context": pick('context', 'context'), "pedagogical_use": pick('pedagogicalUse', 'pedagogical_use'),
             "yt_link": pick('ytLink', 'yt_link'), "genre": pick('genre', 'genre'), "subgenre": pick('subgenre', 'subgenre'),
             "country": pick('country', 'country'), "climate": pick('climate', 'climate'), "release_year": release_year,
-            "lyrics": pick('lyrics', 'lyrics'), "language": pick('language', 'language')
+            "lyrics": pick('lyrics', 'lyrics'), "language": language_val
         }
 
         cursor.execute("""
             UPDATE songs SET
-                title = ?, artist = ?, locality = ?, geom_type = ?, lat = ?, lng = ?,
-                terrain = ?, biome = ?, tags = ?, context = ?, pedagogical_use = ?,
-                yt_link = ?, genre = ?, subgenre = ?, country = ?, climate = ?,
-                release_year = ?, lyrics = ?, language = ?
+                title = ?, artist = ?, author_credits = ?, locality = ?, geom_type = ?, lat = ?, lng = ?,
+                terrain = ?, biome = ?, tags = ?, context = ?, pedagogical_use = ?, personal_reason = ?,
+                yt_link = ?, genre = ?, subgenre = ?, country = ?, country_iso = ?, region_iso = ?, climate = ?,
+                release_year = ?, epoch_start = ?, epoch_end = ?, decade_label = ?, lyrics = ?, language = ?, language_iso = ?
             WHERE id = ?
         """, (
-            after_snap["title"], after_snap["artist"], after_snap["locality"], after_snap["geom_type"],
+            after_snap["title"], after_snap["artist"], author_credits, after_snap["locality"], after_snap["geom_type"],
             after_snap["lat"], after_snap["lng"], after_snap["terrain"], after_snap["biome"],
-            after_snap["tags"], after_snap["context"], after_snap["pedagogical_use"], after_snap["yt_link"],
-            after_snap["genre"], after_snap["subgenre"], after_snap["country"], after_snap["climate"],
-            after_snap["release_year"], after_snap["lyrics"], after_snap["language"], song_id
+            after_snap["tags"], after_snap["context"], after_snap["pedagogical_use"], personal_reason, after_snap["yt_link"],
+            after_snap["genre"], after_snap["subgenre"], after_snap["country"], country_iso, region_iso, after_snap["climate"],
+            after_snap["release_year"], epoch_start, epoch_end, decade_label, after_snap["lyrics"], after_snap["language"], language_iso, song_id
         ))
+        if resolved_tags is not None:
+            cursor.execute("DELETE FROM song_tags WHERE song_id = ?", (song_id,))
+            for tinfo in resolved_tags:
+                cursor.execute(
+                    "INSERT OR IGNORE INTO song_tags (song_id, tag_id, source) VALUES (?, ?, 'staff')",
+                    (song_id, tinfo["id"]),
+                )
         changed_fields = [k for k in before_snap if before_snap[k] != after_snap[k]]
         record_activity(
             cursor,
@@ -1347,26 +2152,42 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         conn.row_factory = sqlite3.Row
         cursor = conn.cursor()
         cursor.execute("""
-            SELECT c.*, u.role AS author_system_role, u.is_verified AS author_verified, u.username AS author_username
+            SELECT c.*,
+                   u.role AS author_system_role,
+                   u.is_verified AS author_verified,
+                   u.username AS author_username,
+                   u.display_name AS author_display_name,
+                   u.name_display_mode AS author_name_mode,
+                   u.country AS author_country,
+                   u.is_contributor AS author_contributor
             FROM comments c
             LEFT JOIN users u ON u.id = c.user_id
             WHERE c.song_id = ? AND COALESCE(c.is_deleted, 0) = 0
             ORDER BY c.id ASC
         """, (song_id,))
         rows = cursor.fetchall()
-        comments = [{
-            "id": r['id'],
-            "songId": r['song_id'],
-            "userId": r['user_id'],
-            "author": r['author'],
-            "authorUsername": r['author_username'] or '',
-            "authorSystemRole": r['author_system_role'] or 'user',
-            "authorVerified": bool(r['author_verified']),
-            "content": r['content'],
-            "editedAt": r['edited_at'] or '',
-            "role": r['role'],
-            "createdAt": r['created_at']
-        } for r in rows]
+        comments = []
+        for r in rows:
+            resolved_author = (
+                get_public_user_label(r['author_username'] or '', r['author_display_name'] or r['author'], r['author_name_mode'] or 'display_name')
+                if r['user_id'] and (r['author_username'] or r['author_display_name'])
+                else r['author']
+            )
+            comments.append({
+                "id": r['id'],
+                "songId": r['song_id'],
+                "userId": r['user_id'],
+                "author": resolved_author,
+                "authorUsername": r['author_username'] or '',
+                "authorSystemRole": r['author_system_role'] or 'user',
+                "authorVerified": bool(r['author_verified']),
+                "authorCountry": r['author_country'] or '',
+                "authorIsContributor": bool(r['author_contributor']),
+                "content": r['content'],
+                "editedAt": r['edited_at'] or '',
+                "role": r['role'],
+                "createdAt": r['created_at']
+            })
         conn.close()
         self.send_json_response({"success": True, "comments": comments})
 
@@ -1380,7 +2201,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json_response({"success": False, "error": "El comentario no puede estar vacío"}, status=400)
             return
 
-        author = user['displayName']
+        author = get_public_user_label(user['username'], user['displayName'], user.get('nameDisplayMode', 'display_name'))
         role_label = user['profileType']
         if user['role'] == 'owner':
             role_label = f"Owner · {user['profileType']}"
@@ -2235,18 +3056,356 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             "provider": provider
         })
 
-    def handle_get_biomes(self):
-        if os.path.exists(BIOMES_PATH):
-            with open(BIOMES_PATH, 'rb') as f:
-                body = f.read()
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.send_header('Cache-Control', 'public, max-age=3600')
-            self.send_header('Content-Length', str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+    def handle_get_tags(self, query):
+        axis_filter = (query.get('axis', [None])[0] or '').strip()
+        lang = (query.get('lang', ['es'])[0] or 'es').strip().lower()
+        if lang not in SUPPORTED_UI_LANGS:
+            lang = 'es'
+
+        include_inactive = query.get('includeInactive', ['0'])[0] == '1'
+        current_user = self.get_current_user()
+        is_staff = bool(current_user and current_user['role'] in ('moderator', 'owner'))
+
+        sql = "SELECT * FROM tags WHERE 1=1"
+        params = []
+        if not (include_inactive and is_staff):
+            sql += " AND is_active = 1"
+        if axis_filter:
+            sql += " AND axis = ?"
+            params.append(axis_filter)
+        sql += " ORDER BY axis, is_system DESC, id ASC"
+
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute(sql, params)
+        rows = cursor.fetchall()
+        conn.close()
+
+        tags_list = []
+        axes_grouped = {}
+        for r in rows:
+            label_loc, def_loc = get_localized_tag_fields(
+                r['code'],
+                lang,
+                r['label_es'],
+                r['label_en'],
+                r['label_pt'],
+                r['def_es'] or '',
+                r['def_en'] or '',
+                r['def_pt'] or '',
+            )
+            item = {
+                "id": r['id'],
+                "code": r['code'],
+                "axis": r['axis'],
+                "parentCode": r['parent_code'],
+                "label": label_loc,
+                "definition": def_loc,
+                "labels": get_all_tag_labels(r['code'], r['label_es'], r['label_en'], r['label_pt']),
+                "labelEs": r['label_es'],
+                "labelEn": r['label_en'] or r['label_es'],
+                "labelPt": r['label_pt'] or r['label_es'],
+                "defEs": r['def_es'] or '',
+                "defEn": r['def_en'] or '',
+                "defPt": r['def_pt'] or '',
+                "keywords": r['keywords'] or '',
+                "isClosed": bool(r['is_closed']),
+                "isActive": bool(r['is_active']),
+                "isSystem": bool(r['is_system']),
+            }
+            tags_list.append(item)
+            axes_grouped.setdefault(r['axis'], []).append(item)
+
+        self.send_json_response({
+            "success": True,
+            "lang": lang,
+            "count": len(tags_list),
+            "tags": tags_list,
+            "axes": axes_grouped,
+            "languages": ISO_LANGUAGES,
+        })
+
+    def handle_create_tag(self, body):
+        user = self.require_auth(('moderator', 'owner'))
+        if not user:
+            return
+
+        axis = (body.get('axis') or 'tematica').strip()
+        if axis not in VALID_AXES:
+            self.send_json_response({"success": False, "error": "Eje taxonómico inválido."}, status=400)
+            return
+
+        label_es = (body.get('labelEs') or body.get('label') or '').strip()
+        if len(label_es) < 2:
+            self.send_json_response({"success": False, "error": "El nombre de la etiqueta debe tener al menos 2 caracteres."}, status=400)
+            return
+
+        label_en = (body.get('labelEn') or label_es).strip()
+        label_pt = (body.get('labelPt') or label_es).strip()
+        def_es = (body.get('defEs') or body.get('definition') or f"Etiqueta curada: {label_es}.").strip()
+        def_en = (body.get('defEn') or def_es).strip()
+        def_pt = (body.get('defPt') or def_es).strip()
+        keywords = (body.get('keywords') or label_es).strip()
+        parent_code = (body.get('parentCode') or None)
+        code = (body.get('code') or generate_tag_code(axis, label_es)).strip().upper()
+
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                """
+                INSERT INTO tags (
+                    code, axis, parent_code, label_es, label_en, label_pt,
+                    def_es, def_en, def_pt, keywords, is_closed, is_active, is_system, created_by_user_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 0, ?)
+                """,
+                (code, axis, parent_code, label_es, label_en, label_pt, def_es, def_en, def_pt, keywords, user['id']),
+            )
+            tag_id = cursor.lastrowid
+            record_activity(
+                cursor,
+                category='moderation',
+                action_type='tag_create',
+                actor_user=user,
+                target_type='tag',
+                target_id=tag_id,
+                target_label=f"{code} ({label_es})",
+                summary=f"Creó etiqueta cerrada {code}: {label_es} en eje {axis}",
+                after_obj={"code": code, "axis": axis, "labelEs": label_es},
+                reversible=False,
+            )
+            conn.commit()
+        except sqlite3.IntegrityError:
+            conn.close()
+            self.send_json_response({"success": False, "error": f"Ya existe una etiqueta con código {code}."}, status=409)
+            return
+
+        conn.close()
+        self.send_json_response({"success": True, "tagId": tag_id, "code": code, "labelEs": label_es}, status=201)
+
+    def handle_update_tag(self, tag_id, body):
+        user = self.require_auth(('moderator', 'owner'))
+        if not user:
+            return
+
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM tags WHERE id = ?", (tag_id,))
+        existing = cursor.fetchone()
+        if not existing:
+            conn.close()
+            self.send_json_response({"success": False, "error": "Etiqueta no encontrada"}, status=404)
+            return
+
+        is_active = existing['is_active']
+        if 'isActive' in body:
+            is_active = 1 if bool(body['isActive']) else 0
+        label_es = (body.get('labelEs') or existing['label_es']).strip()
+        label_en = (body.get('labelEn') or existing['label_en'] or label_es).strip()
+        label_pt = (body.get('labelPt') or existing['label_pt'] or label_es).strip()
+        def_es = (body.get('defEs') or existing['def_es'] or '').strip()
+        keywords = (body.get('keywords') or existing['keywords'] or '').strip()
+
+        cursor.execute(
+            """
+            UPDATE tags SET label_es = ?, label_en = ?, label_pt = ?, def_es = ?, keywords = ?, is_active = ?
+            WHERE id = ?
+            """,
+            (label_es, label_en, label_pt, def_es, keywords, is_active, tag_id),
+        )
+        conn.commit()
+        conn.close()
+        self.send_json_response({"success": True, "message": "Etiqueta actualizada correctamente."})
+
+    def handle_get_tag_candidates(self, query):
+        user = self.require_auth(('moderator', 'owner'))
+        if not user:
+            return
+
+        status_filter = (query.get('status', ['pending'])[0] or 'pending').strip()
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        if status_filter == 'all':
+            cursor.execute("SELECT * FROM emergent_tag_candidates ORDER BY frequency DESC, id DESC")
         else:
-            self.send_json_response({"type": "FeatureCollection", "features": []})
+            cursor.execute("SELECT * FROM emergent_tag_candidates WHERE status = ? ORDER BY frequency DESC, id DESC", (status_filter,))
+        rows = cursor.fetchall()
+        conn.close()
+
+        candidates = [{
+            "id": r['id'],
+            "termNormalized": r['term_normalized'],
+            "displayTerm": r['display_term'],
+            "suggestedAxis": r['suggested_axis'],
+            "songId": r['song_id'],
+            "frequency": r['frequency'],
+            "status": r['status'],
+            "promotedTagCode": r['promoted_tag_code'] or '',
+            "createdAt": r['created_at'],
+        } for r in rows]
+        self.send_json_response({"success": True, "count": len(candidates), "candidates": candidates})
+
+    def handle_review_tag_candidate(self, cand_id, body):
+        user = self.require_auth(('moderator', 'owner'))
+        if not user:
+            return
+
+        action = (body.get('action') or '').strip().lower()
+        if action not in ('approve', 'reject'):
+            self.send_json_response({"success": False, "error": "Acción inválida (usa approve o reject)."}, status=400)
+            return
+
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM emergent_tag_candidates WHERE id = ?", (cand_id,))
+        cand = cursor.fetchone()
+        if not cand:
+            conn.close()
+            self.send_json_response({"success": False, "error": "Candidato no encontrado"}, status=404)
+            return
+
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        promoted_code = ''
+
+        if action == 'approve':
+            axis = (body.get('axis') or cand['suggested_axis'] or 'tematica').strip()
+            if axis not in VALID_AXES:
+                axis = 'tematica'
+            label_es = (body.get('labelEs') or cand['display_term']).strip().lower()
+            resolved, _ = resolve_tags_for_submission(
+                cursor,
+                [label_es],
+                user_role=user['role'],
+                allow_auto_create=True,
+                user_id=user['id'],
+            )
+            if resolved:
+                tag_info = resolved[0]
+                promoted_code = tag_info['code']
+                if cand['song_id']:
+                    cursor.execute(
+                        "INSERT OR IGNORE INTO song_tags (song_id, tag_id, source) VALUES (?, ?, 'curated')",
+                        (cand['song_id'], tag_info['id']),
+                    )
+            cursor.execute(
+                """
+                UPDATE emergent_tag_candidates
+                SET status = 'approved', promoted_tag_code = ?, reviewed_by_user_id = ?, reviewed_at = ?
+                WHERE id = ?
+                """,
+                (promoted_code, user['id'], now_iso, cand_id),
+            )
+        else:
+            cursor.execute(
+                """
+                UPDATE emergent_tag_candidates
+                SET status = 'rejected', reviewed_by_user_id = ?, reviewed_at = ?
+                WHERE id = ?
+                """,
+                (user['id'], now_iso, cand_id),
+            )
+
+        conn.commit()
+        conn.close()
+        self.send_json_response({
+            "success": True,
+            "action": action,
+            "promotedTagCode": promoted_code,
+        })
+
+    def handle_suggest_tags(self, body):
+        """Sugiere etiquetas cerradas localmente usando TF-IDF y contexto de la canción."""
+        started = datetime.datetime.now(datetime.timezone.utc)
+        limit = 6
+        try:
+            if body.get('limit') is not None:
+                limit = int(body['limit'])
+        except Exception:
+            limit = 6
+
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+
+        cursor.execute("SELECT * FROM tags WHERE is_active = 1")
+        catalog = [{
+            "code": r['code'],
+            "axis": r['axis'],
+            "parent_code": r['parent_code'],
+            "label_es": r['label_es'],
+            "label_en": r['label_en'] or '',
+            "label_pt": r['label_pt'] or '',
+            "def_es": r['def_es'] or '',
+            "def_en": r['def_en'] or '',
+            "def_pt": r['def_pt'] or '',
+            "keywords": r['keywords'] or '',
+            "isActive": bool(r['is_active']),
+        } for r in cursor.fetchall()]
+
+        cursor.execute("SELECT id, title, locality, biome, terrain, context, pedagogical_use, lyrics FROM songs WHERE status = 'approved'")
+        approved_rows = cursor.fetchall()
+        approved_examples = []
+        if approved_rows:
+            ids = [r['id'] for r in approved_rows]
+            ph = ",".join("?" for _ in ids)
+            cursor.execute(
+                f"SELECT st.song_id, t.code FROM song_tags st JOIN tags t ON t.id = st.tag_id WHERE st.song_id IN ({ph}) AND t.is_active = 1",
+                ids,
+            )
+            codes_by_song = {}
+            for sid, code in cursor.fetchall():
+                codes_by_song.setdefault(sid, []).append(code)
+            for r in approved_rows:
+                approved_examples.append({
+                    "title": r['title'],
+                    "locality": r['locality'],
+                    "biome": r['biome'],
+                    "terrain": r['terrain'],
+                    "context": r['context'],
+                    "pedagogicalUse": r['pedagogical_use'],
+                    "lyrics": r['lyrics'] or '',
+                    "tagCodes": codes_by_song.get(r['id'], []),
+                })
+
+        conn.close()
+        req_lang = (body.get('lang') or 'es').strip().lower() if isinstance(body, dict) else 'es'
+        suggestions = TAG_SUGGESTER.suggest(body or {}, catalog, approved_examples, limit=limit, lang=req_lang)
+        elapsed_ms = round((datetime.datetime.now(datetime.timezone.utc) - started).total_seconds() * 1000, 2)
+        self.send_json_response({
+            "success": True,
+            "engine": "local-tfidf-v2-multilingual",
+            "lang": req_lang if req_lang in SUPPORTED_UI_LANGS else "es",
+            "elapsedMs": elapsed_ms,
+            "suggestions": suggestions,
+        })
+
+    def handle_health(self):
+        """Prueba de humo: verifica disponibilidad del servidor y lectura de SQLite."""
+        try:
+            conn = sqlite3.connect(DB_PATH)
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM songs")
+            songs_count = cursor.fetchone()[0]
+            conn.close()
+            self.send_json_response({
+                "status": "ok",
+                "service": "atlas-musical-geografico",
+                "db": "ok",
+                "songs": songs_count,
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
+            }, status=200)
+        except Exception as exc:
+            self.send_json_response({
+                "status": "error",
+                "service": "atlas-musical-geografico",
+                "db": "error",
+                "detail": str(exc)
+            }, status=503)
 
     def handle_get_stats(self):
         conn = sqlite3.connect(DB_PATH)

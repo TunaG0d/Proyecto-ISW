@@ -1,69 +1,70 @@
-# Atlas Musical Geografico
+# Atlas Musical Geográfico
 
-Plataforma interactiva de geografia musical mundial para el aprendizaje territorial, geomorfologico y cultural a traves de recursos musicales.
-
----
-
-## Metodologia MoSCoW (Priorizacion de Requisitos)
-
-En base a las definiciones del cliente (Ulises Sepulveda) y los documentos de requisitos:
-
-### 1. Must Have (Obligatorio / Grupo 1 y 2)
-* **RS-01: Mapa Interactivo con Canciones Ubicadas**:
-  - Implementado con Leaflet y multiples capas tematicas.
-  - **Mapa de Relieve Topografico**: Curvas de nivel, altimetria y geomorfologia (OpenTopoMap y perfiles de elevacion).
-  - **Mapa de Biomas**: Capa tematica vectorial (GeoJSON) con los grandes biomas de America Latina (Selva Amazonica, Puna y Altiplano, Desierto de Atacama, Llanos del Orinoco, Pampa Humeda, Bosque Valdiviano, Estepa Patagonica, Caribe/Cienagas y Gran Chaco), con analisis acustico, clima e instrumentos tradicionales representativos.
-* **RS-02: Formulario de Contribuciones Pedagogicas**:
-  - Enlace a YouTube con reproductor embebido.
-  - Justificacion territorial y utilidad pedagogica obligatoria.
-  - Etiquetas combinadas (fisicas y humanas: relieve, bioma, instrumento, cosmovision).
-  - **Delimitacion Espacial Multigeometrica (Grupo 2)**: Soporte completo para ingresar recursos como:
-    - **Punto**: Localidad o ciudad especifica.
-    - **Linea**: Trazado de rutas migratorias o cuencas fluviales (ej: Rio de los Pajaros Pintados / Rio Uruguay).
-    - **Area / Poligono**: Cuencas, valles o zonas territoriales (ej: Pampa salitrera en Atacama o Cienagas del Magdalena).
-* **RS-03: Modulo de Moderacion / Validador**:
-  - Panel exclusivo para moderadores con filtrado por estado: Pendientes, Aprobadas, Rechazadas y Todas.
-  - Acciones de Aprobar y Rechazar con ingreso de observaciones/feedback pedagogico.
-
-### 2. Should Have (Alta / Grupo 3)
-* **Interacciones Avanzadas**:
-  - Busqueda en tiempo real por titulo, artista, localidad, bioma, relieve o etiquetas.
-  - Explorador de cercania geografica (radio de proximidad de canciones a cualquier punto seleccionado).
-  - Geocodificacion y reverse geocoding interactivo.
-
-### 3. Could Have (Media / Grupo 4)
-* **RS-05: Espacio de Discusion y Comentarios**:
-  - Cada recurso musical cuenta con una seccion comunitaria donde docentes y estudiantes pueden dejar comentarios, preguntas y aportes pedagogicos en tiempo real, persistidos en la base de datos.
-
-### 4. Won't Have por ahora (Baja / Grupo 5)
-* Traduccion automatica de letras y cliente movil nativo (se evalua para etapas posteriores).
+Plataforma interactiva de geografía musical mundial para explorar relaciones entre canciones, territorios, temporalidad y contexto cultural.
 
 ---
 
-## Arquitectura Tecnica
+## Capacidades Principales
 
-### Backend (Python + SQLite)
-- **`server.py`**: Servidor HTTP RESTful nativo en Python 3 (sin dependencias externas pesadas).
-- **`database.db`**: Base de datos SQLite con tablas para:
-  - `songs`: Canciones con geometrias (`geom_type`, `coordinates_json`, `lat`, `lng`), biomas, relieve, contexto y notas de moderacion.
-  - `comments`: Hilos de discusion pedagogica vinculados a cada cancion.
-  - `reports`: Sistema de reporte de inconsistencias.
-- **`biomes.json`**: Dataset GeoJSON con la geometria de los biomas, perfiles acusticos y organologia musical.
-
-### Frontend
-- **`index.html`**: Estructura semantica accesible con panel dual colapsable, controles flotantes y leyendas dinamicas.
-- **`styles.css`**: Interfaz moderna con modo oscuro, glassmorphism y diseno responsivo.
-- **`app.js`**: Cliente reactivo con integracion REST (`/api/songs`, `/api/biomes`, `/api/songs/:id/comments`, etc.) y respaldo transparente en LocalStorage ante desconexion.
+- **Mapa interactivo Leaflet (sin API keys de pago):**
+  - **Mapa Político:** cartografía base OpenStreetMap con fronteras nacionales (`countries.json`) y límite horizontal sin repetición infinita.
+  - **Mapa Físico (Relieve):** curvas de nivel, altimetría y geomorfología (OpenTopoMap).
+- **Línea de tiempo musical interactiva:**
+  - Control flotante arrastrable, redimensionable y fijable (`pin`) con soporte para tema Oscuro, Claro y Alto Contraste.
+  - Modos de año puntual, acumulación progresiva o rango de dos puntas (**Abarcar período**), reproduciendo automáticamente la evolución cronológica.
+  - Diferenciación visual y leyenda por **Lanzada en**, **Referencia el año** o **Ambas**, integrada con los filtros activos.
+- **Taxonomía relacional de 5 ejes y sugeridor ML local:**
+  - Catálogo cerrado multilingüe (8 idiomas: ES, EN, ZH, HI, FR, AR, PT, RU) con ejes de relación territorial, mirada temporal, escala geográfica, contraste vivido privado, paisaje de interiorización y temáticas.
+  - Sugeridor automático local basado en TF-IDF y similitud coseno en `services/tag_suggester.py` (sin llamadas externas de pago).
+  - Curaduría de etiquetas y revisión de candidatos emergentes exclusiva para `moderator` y `owner`.
+- **Contribuciones multigeométricas y moderación:**
+  - Marcado espacial de **Punto**, **Línea** o **Área/Polígono** con vértices arrastrables y control de deshacer/cancelar envío.
+  - Moderación de canciones, reportes, gestión de usuarios/moderadores y auditoría de ediciones.
+- **Accesibilidad, internacionalización y cuentas:**
+  - Traducción completa de la interfaz y taxonomía en 8 idiomas (`js/i18n.js`).
+  - Temas visuales (Oscuro, Claro, Alto Contraste), escalado tipográfico (`100%`, `112%`, `125%`), reducción de animaciones y bloqueo de expansión automática del menú lateral.
+  - Edición de perfil (`country`, `profileType`, insignia de contribuyente, preferencia de nombre visible vs. `@usuario`) y soporte opcional de Google Sign-In mediante `GOOGLE_CLIENT_ID`.
 
 ---
 
-## Como Ejecutar la Aplicacion
+## Arquitectura del Proyecto
 
-1. En la raiz del proyecto, ejecuta el servidor backend:
+### Backend (Python 3 + SQLite)
+- **`server.py`**: Servidor HTTP RESTful nativo, autenticación por sesión, RBAC (`user`, `moderator`, `owner`), endpoints de canciones, geometrías, comentarios, reportes, taxonomía y perfil.
+- **`services/`**:
+  - `taxonomy.py` y `taxonomy_i18n.py`: esquema relacional de 5 ejes, códigos ISO y traducciones en 8 idiomas.
+  - `tag_suggester.py`: motor local TF-IDF / coseno para sugerir etiquetas cerradas.
+  - `seed_songs_catalog.py`: catálogo inicial curado de canciones geolocalizadas.
+- **`database.db`**: Base SQLite persistente (se crea o migra automáticamente al iniciar `server.py`).
+
+### Frontend (HTML / CSS / JavaScript vanilla + Leaflet)
+- **`index.html`**: Estructura accesible con barra lateral anclable/colapsable, paneles modulares y modales.
+- **`styles.css`**: Sistema de diseño responsivo con temas Oscuro, Claro y Alto Contraste.
+- **`app.js`**: Controlador principal del mapa Leaflet, búsqueda, filtros, línea de tiempo, contribuciones y moderación.
+- **`js/`**:
+  - `i18n.js`: diccionario multilingüe en 8 idiomas y traductor de la interfaz.
+  - `taxonomy_ui.js`: controles de los 5 ejes, sugeridor ML local y curaduría de etiquetas.
+  - `preferences_and_profile_ui.js`: temas visuales, accesibilidad, perfil e integración Google Auth.
+
+---
+
+## Cómo Ejecutar Localmente
+
+1. *(Opcional)* Copia `.env.example` a `.env` y ajusta `PORT`, `DB_PATH` o `GOOGLE_CLIENT_ID` si lo necesitas (nunca subas `.env` a Git).
+2. En la raíz del proyecto ejecuta:
    ```powershell
-   python server.py
+   python -u server.py
    ```
-2. Abre tu navegador en:
+3. Abre en tu navegador:
    ```
    http://localhost:8000
    ```
+   Endpoint de salud del servidor: `http://localhost:8000/api/health`.
+
+## Pruebas Automatizadas y Documentación
+
+- **Ejecutar la suite de pruebas** (sobre bases SQLite temporales aisladas):
+  ```powershell
+  python -m unittest discover -s tests -v
+  ```
+- **Documentación de ingeniería:** ver `docs/TRAZABILIDAD_Y_ALCANCE.md` y `docs/AI_LOG.md`.
