@@ -8615,6 +8615,13 @@ html[data-theme="high-contrast"] .topbar-area-tab.active {
     border-top: 1px dashed var(--border);
 }
 
+.ws-mod-bar .btn-mod-delete,
+.ws-mod-bar .btn-mod-hide,
+.ws-mod-bar .btn-mod-approve,
+.ws-mod-bar .btn-mod-reject {
+    flex: 0 0 auto;
+}
+
 .ws-empty-box {
     text-align: center;
     padding: 3rem 1rem;
@@ -8733,6 +8740,41 @@ html[data-theme="high-contrast"] .topbar-area-tab.active {
     gap: 0.5rem;
     margin-bottom: 0.4rem;
     font-size: 0.82rem;
+}
+
+.ws-post-delete-btn {
+    flex: 0 0 auto;
+    margin-left: auto;
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    color: #ef4444;
+    padding: 0.18rem;
+    width: auto;
+    height: auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    border-radius: 6px;
+    transition: color 0.15s ease, transform 0.15s ease;
+}
+
+.ws-post-delete-btn:hover {
+    color: #dc2626;
+    background: transparent !important;
+    transform: scale(1.1);
+}
+
+.ws-post-delete-btn svg {
+    width: 15px;
+    height: 15px;
+}
+
+html[data-theme="high-contrast"] .ws-post-delete-btn {
+    color: #ff6b6b !important;
+    border: none !important;
+    background: transparent !important;
 }
 
 .ws-post-date {

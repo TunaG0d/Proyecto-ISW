@@ -630,7 +630,7 @@
                                     <strong>${esc(p.authorName)}</strong>
                                     <span class="ws-post-date">${fmtDate(p.createdAt)}</span>
                                 </div>
-                                ${canDelPost ? `<button type="button" class="btn-mod-delete" onclick="deleteForumPostAction(${p.id})"><i data-lucide="trash-2"></i></button>` : ''}
+                                ${canDelPost ? `<button type="button" class="ws-post-delete-btn" onclick="deleteForumPostAction(${p.id})" title="Eliminar respuesta" aria-label="Eliminar respuesta"><i data-lucide="trash-2"></i></button>` : ''}
                             </div>
                             <div class="ws-post-body">${esc(p.content)}</div>
                         </div>
