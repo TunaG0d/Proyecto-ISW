@@ -134,6 +134,13 @@
             trans_no_lyrics: 'Esta canción aún no cuenta con letra registrada.',
             trans_empty: 'Selecciona una canción en el mapa o en el buscador para consultar su letra y traducirla.',
             trans_switch_song: 'Cambiar canción:',
+            trans_lookup_hint: 'Consulta la letra en fuentes externas para verificarla antes de aprobar o edita un extracto permitido.',
+            trans_lookup_genius: 'Buscar en Genius',
+            trans_lookup_web: 'Buscar letra en la web',
+            trans_edit_lyrics: 'Pegar / editar letra',
+            admin_lyrics_ok: 'Con letra',
+            admin_lyrics_missing: 'Sin letra',
+            admin_lookup_lyrics: 'Buscar letra',
 
             floating_auth: 'Iniciar sesión',
             floating_political: 'Mapa Político',
@@ -188,6 +195,40 @@
             timeline_pin_title: 'Fijar (pinnear) posición del cuadro',
             timeline_reset_pos_title: 'Devolver a esquina superior derecha',
             timeline_resize_title: 'Arrastra para ajustar el tamaño',
+            area_map: 'Mapa Musical',
+            area_library: 'Biblioteca',
+            area_forum: 'Foro',
+            topbar_welcome_btn: 'Inicio',
+            nav_view_menu: 'Vista del menú',
+            nav_rail_labels_show: 'Expandir nombres',
+            nav_rail_labels_hide: 'Contraer nombres',
+            welcome_title: 'Atlas Musical Geográfico',
+            welcome_subtitle: 'Configura tu idioma, apariencia visual y modo de ingreso antes de comenzar.',
+            welcome_lang_label: 'Idioma de la plataforma',
+            welcome_access_title: '¿Cómo deseas ingresar?',
+            welcome_btn_login: 'Iniciar sesión / Crear cuenta',
+            welcome_btn_login_only: 'Iniciar sesión',
+            welcome_btn_register: 'Crear cuenta',
+            welcome_role_matrix_title: 'Entrar o registrarse por rol',
+            role_user_short: 'Usuario',
+            role_mod_short: 'Moderador',
+            role_owner_short: 'Dueño',
+            welcome_role_login_short: 'Entrar',
+            welcome_role_register_short: 'Registro',
+            welcome_btn_guest: 'Entrar como Invitado',
+            welcome_guest_note: 'Como invitado podrás explorar el mapa, leer investigaciones y ver el foro; para subir contenido o comentar inicia sesión.',
+            welcome_dest_title: 'Elige a dónde quieres ir',
+            welcome_dest_subtitle: 'Luego podrás cambiar entre las tres secciones desde la barra superior.',
+            welcome_card_map_desc: 'Explora canciones geolocalizadas, relieves, filtros y línea de tiempo.',
+            welcome_card_lib_desc: 'Consulta y comparte investigaciones, PDFs e infografías territoriales.',
+            welcome_card_forum_desc: 'Participa en debates académicos, dudas docentes y propuestas.',
+            welcome_back_btn: 'Cambiar idioma o acceso',
+            welcome_active_session: 'Sesión activa:',
+            welcome_continue_dest: 'Elegir sección para entrar',
+            prefs_modal_title: '¿Recordar tus preferencias?',
+            prefs_modal_body: '¿Quieres guardar tu idioma, tema, tamaño de letra y modo de entrada en formato JSON local en este navegador para próximas visitas?',
+            prefs_accept_btn: 'Sí, recordar aquí',
+            prefs_decline_btn: 'No, solo por esta visita',
         },
         en: {
             brand_name: 'Musical Atlas',
@@ -317,6 +358,13 @@
             trans_no_lyrics: 'This song has no recorded lyrics yet.',
             trans_empty: 'Select a song on the map or search to view and translate its lyrics.',
             trans_switch_song: 'Switch song:',
+            trans_lookup_hint: 'Check lyrics on external sources to verify before approval, or add a permitted excerpt.',
+            trans_lookup_genius: 'Search on Genius',
+            trans_lookup_web: 'Search lyrics online',
+            trans_edit_lyrics: 'Add / edit lyrics',
+            admin_lyrics_ok: 'Has lyrics',
+            admin_lyrics_missing: 'No lyrics',
+            admin_lookup_lyrics: 'Find lyrics',
 
             floating_auth: 'Sign In',
             floating_political: 'Political Map',
@@ -371,6 +419,40 @@
             timeline_pin_title: 'Pin timeline panel in place',
             timeline_reset_pos_title: 'Dock back to top-right corner',
             timeline_resize_title: 'Drag to resize timeline',
+            area_map: 'Musical Map',
+            area_library: 'Library',
+            area_forum: 'Forum',
+            topbar_welcome_btn: 'Start',
+            nav_view_menu: 'View settings',
+            nav_rail_labels_show: 'Expand labels',
+            nav_rail_labels_hide: 'Collapse labels',
+            welcome_title: 'Musical Geographic Atlas',
+            welcome_subtitle: 'Choose your language, theme, text size, and sign-in mode before exploring.',
+            welcome_lang_label: 'Platform language',
+            welcome_access_title: 'How would you like to enter?',
+            welcome_btn_login: 'Sign In / Create Account',
+            welcome_btn_login_only: 'Sign In',
+            welcome_btn_register: 'Create Account',
+            welcome_role_matrix_title: 'Sign in or register by role',
+            role_user_short: 'User',
+            role_mod_short: 'Moderator',
+            role_owner_short: 'Owner',
+            welcome_role_login_short: 'Sign In',
+            welcome_role_register_short: 'Register',
+            welcome_btn_guest: 'Enter as Guest',
+            welcome_guest_note: 'Guests can explore the map, read library research, and browse the forum; sign in to upload or post.',
+            welcome_dest_title: 'Where would you like to go?',
+            welcome_dest_subtitle: 'You can switch between all three areas anytime from the top bar.',
+            welcome_card_map_desc: 'Explore geolocated songs, relief maps, filters, and the timeline.',
+            welcome_card_lib_desc: 'Browse and upload research papers, PDFs, and geographic figures.',
+            welcome_card_forum_desc: 'Join teaching discussions, territorial debates, and proposals.',
+            welcome_back_btn: 'Back to setup',
+            welcome_active_session: 'Signed in as:',
+            welcome_continue_dest: 'Choose section',
+            prefs_modal_title: 'Remember your preferences?',
+            prefs_modal_body: 'Save your language, theme, font size, and entry choice as local JSON in this browser for future visits?',
+            prefs_accept_btn: 'Yes, remember',
+            prefs_decline_btn: 'No, just this visit',
         },
         zh: {
             brand_name: '音乐地理图集',
@@ -500,6 +582,13 @@
             trans_no_lyrics: '该歌曲暂未录入歌词。',
             trans_empty: '请在地图或搜索结果中选择一首歌曲查看并翻译歌词。',
             trans_switch_song: '切换歌曲:',
+            trans_lookup_hint: '可在外部来源核对歌词以便审核通过，或添加授权片段。',
+            trans_lookup_genius: '在 Genius 搜索',
+            trans_lookup_web: '网页搜索歌词',
+            trans_edit_lyrics: '添加 / 编辑歌词',
+            admin_lyrics_ok: '已录歌词',
+            admin_lyrics_missing: '暂无歌词',
+            admin_lookup_lyrics: '查找歌词',
 
             floating_auth: '登录',
             floating_political: '政区图',
@@ -554,6 +643,40 @@
             timeline_pin_title: '固定时间轴面板位置',
             timeline_reset_pos_title: '恢复到右上角默认位置',
             timeline_resize_title: '拖动以调整大小',
+            area_map: '音乐地图',
+            area_library: '资料库',
+            area_forum: '讨论论坛',
+            topbar_welcome_btn: '首页',
+            nav_view_menu: '视图设置',
+            nav_rail_labels_show: '展开名称',
+            nav_rail_labels_hide: '收起名称',
+            welcome_title: '音乐地理图集',
+            welcome_subtitle: '进入前请先设置语言、主题外观、字体大小和访问方式。',
+            welcome_lang_label: '平台语言',
+            welcome_access_title: '选择进入方式',
+            welcome_btn_login: '登录 / 注册账号',
+            welcome_btn_login_only: '登录',
+            welcome_btn_register: '创建账号',
+            welcome_role_matrix_title: '按角色登录或注册',
+            role_user_short: '用户',
+            role_mod_short: '版主',
+            role_owner_short: '所有者',
+            welcome_role_login_short: '登录',
+            welcome_role_register_short: '注册',
+            welcome_btn_guest: '以访客身份进入',
+            welcome_guest_note: '访客可浏览地图、阅读资料库和查看论坛；上传资料或发帖需先登录。',
+            welcome_dest_title: '选择要进入的板块',
+            welcome_dest_subtitle: '进入后可随时通过顶部导航栏切换三个板块。',
+            welcome_card_map_desc: '探索地理定位歌曲、地形图、多轴筛选与时间轴。',
+            welcome_card_lib_desc: '查阅与上传研究文献、PDF 与地理图示资料。',
+            welcome_card_forum_desc: '参与教学交流、地域文化讨论与建议。',
+            welcome_back_btn: '返回设置',
+            welcome_active_session: '当前登录:',
+            welcome_continue_dest: '选择进入板块',
+            prefs_modal_title: '记住您的偏好设置？',
+            prefs_modal_body: '是否以本地 JSON 格式将语言、主题和字体设置保存在当前浏览器中以便下次直接应用？',
+            prefs_accept_btn: '是，记住设置',
+            prefs_decline_btn: '否，仅本次有效',
         },
         hi: {
             brand_name: 'संगीत भूगोल एटलस',
@@ -683,6 +806,13 @@
             trans_no_lyrics: 'इस गीत के बोल अभी दर्ज नहीं हैं।',
             trans_empty: 'बोल देखने और अनुवाद करने के लिए मानचित्र या खोज से गीत चुनें।',
             trans_switch_song: 'गीत बदलें:',
+            trans_lookup_hint: 'स्वीकृति से पहले बाहरी स्रोतों पर बोल जांचें, या अनुमत अंश जोड़ें।',
+            trans_lookup_genius: 'Genius पर खोजें',
+            trans_lookup_web: 'वेब पर बोल खोजें',
+            trans_edit_lyrics: 'बोल जोड़ें / संपादित करें',
+            admin_lyrics_ok: 'बोल दर्ज हैं',
+            admin_lyrics_missing: 'बोल नहीं हैं',
+            admin_lookup_lyrics: 'बोल खोजें',
 
             floating_auth: 'साइन इन',
             floating_political: 'राजनीतिक मानचित्र',
@@ -737,6 +867,40 @@
             timeline_pin_title: 'समयरेखा बॉक्स की स्थिति पिन करें',
             timeline_reset_pos_title: 'ऊपरी दाएँ कोने पर वापस ले जाएँ',
             timeline_resize_title: 'आकार बदलने के लिए खींचें',
+            area_map: 'संगीत मानचित्र',
+            area_library: 'पुस्तकालय',
+            area_forum: 'चर्चा मंच',
+            topbar_welcome_btn: 'प्रारंभ',
+            nav_view_menu: 'दृश्य सेटिंग्स',
+            nav_rail_labels_show: 'नाम दिखाएँ',
+            nav_rail_labels_hide: 'नाम छिपाएँ',
+            welcome_title: 'संगीत भूगोल एटलस',
+            welcome_subtitle: 'शुरू करने से पहले अपनी भाषा, थीम, टेक्स्ट आकार और प्रवेश मोड चुनें।',
+            welcome_lang_label: 'प्लेटफ़ॉर्म भाषा',
+            welcome_access_title: 'आप कैसे प्रवेश करना चाहते हैं?',
+            welcome_btn_login: 'साइन इन / खाता बनाएँ',
+            welcome_btn_login_only: 'साइन इन',
+            welcome_btn_register: 'खाता बनाएँ',
+            welcome_role_matrix_title: 'भूमिका के अनुसार साइन इन या पंजीकरण',
+            role_user_short: 'उपयोगकर्ता',
+            role_mod_short: 'मॉडरेटर',
+            role_owner_short: 'स्वामी',
+            welcome_role_login_short: 'साइन इन',
+            welcome_role_register_short: 'पंजीकरण',
+            welcome_btn_guest: 'अतिथि के रूप में प्रवेश करें',
+            welcome_guest_note: 'अतिथि मानचित्र, शोध और मंच पढ़ सकते हैं; सामग्री जोड़ने के लिए लॉगिन आवश्यक है।',
+            welcome_dest_title: 'आप कहाँ जाना चाहते हैं?',
+            welcome_dest_subtitle: 'आप ऊपर की पट्टी से कभी भी तीनों अनुभागों के बीच बदल सकते हैं।',
+            welcome_card_map_desc: 'गीतों, स्थलाकृति, फ़िल्टर और समयरेखा का अन्वेषण करें।',
+            welcome_card_lib_desc: 'शोध पत्र, PDF और भौगोलिक सामग्री देखें व साझा करें।',
+            welcome_card_forum_desc: 'शैक्षणिक चर्चाओं और प्रस्तावों में भाग लें।',
+            welcome_back_btn: 'सेटिंग्स पर लौटें',
+            welcome_active_session: 'सक्रिय सत्र:',
+            welcome_continue_dest: 'अनुभाग चुनें',
+            prefs_modal_title: 'क्या आपकी प्राथमिकताएँ याद रखें?',
+            prefs_modal_body: 'क्या आप अगली बार के लिए अपनी भाषा, थीम और फ़ॉन्ट आकार को स्थानीय JSON के रूप में सहेजना चाहते हैं?',
+            prefs_accept_btn: 'हाँ, याद रखें',
+            prefs_decline_btn: 'नहीं, केवल इस बार',
         },
         fr: {
             brand_name: 'Atlas Musical',
@@ -866,6 +1030,13 @@
             trans_no_lyrics: 'Aucune parole enregistrée pour cette chanson.',
             trans_empty: 'Sélectionnez une chanson sur la carte pour traduire ses paroles.',
             trans_switch_song: 'Changer de chanson :',
+            trans_lookup_hint: 'Consultez les paroles sur des sources externes avant validation ou ajoutez un extrait autorisé.',
+            trans_lookup_genius: 'Rechercher sur Genius',
+            trans_lookup_web: 'Rechercher les paroles',
+            trans_edit_lyrics: 'Ajouter / modifier',
+            admin_lyrics_ok: 'Avec paroles',
+            admin_lyrics_missing: 'Sans paroles',
+            admin_lookup_lyrics: 'Chercher paroles',
 
             floating_auth: 'Connexion',
             floating_political: 'Carte Politique',
@@ -920,6 +1091,40 @@
             timeline_pin_title: 'Épingler le panneau en place',
             timeline_reset_pos_title: 'Replacer en haut à droite',
             timeline_resize_title: 'Glisser pour redimensionner',
+            area_map: 'Carte Musicale',
+            area_library: 'Bibliothèque',
+            area_forum: 'Forum',
+            topbar_welcome_btn: 'Accueil',
+            nav_view_menu: 'Affichage du menu',
+            nav_rail_labels_show: 'Afficher les noms',
+            nav_rail_labels_hide: 'Masquer les noms',
+            welcome_title: 'Atlas Musical Géographique',
+            welcome_subtitle: 'Choisissez votre langue, thème, taille de texte et mode d’accès avant de commencer.',
+            welcome_lang_label: 'Langue de la plateforme',
+            welcome_access_title: 'Comment souhaitez-vous entrer ?',
+            welcome_btn_login: 'Connexion / Créer un compte',
+            welcome_btn_login_only: 'Connexion',
+            welcome_btn_register: 'Créer un compte',
+            welcome_role_matrix_title: 'Connexion ou inscription par rôle',
+            role_user_short: 'Utilisateur',
+            role_mod_short: 'Modérateur',
+            role_owner_short: 'Propriétaire',
+            welcome_role_login_short: 'Entrer',
+            welcome_role_register_short: 'Créer',
+            welcome_btn_guest: 'Entrer en invité',
+            welcome_guest_note: 'Les invités peuvent explorer la carte, lire la bibliothèque et le forum ; connectez-vous pour publier.',
+            welcome_dest_title: 'Où souhaitez-vous aller ?',
+            welcome_dest_subtitle: 'Vous pourrez changer de section à tout moment depuis la barre supérieure.',
+            welcome_card_map_desc: 'Explorez chansons géolocalisées, reliefs, filtres et chronologie.',
+            welcome_card_lib_desc: 'Consultez et publiez des recherches, PDF et infographies.',
+            welcome_card_forum_desc: 'Participez aux débats pédagogiques et propositions.',
+            welcome_back_btn: 'Retour aux réglages',
+            welcome_active_session: 'Session active :',
+            welcome_continue_dest: 'Choisir une section',
+            prefs_modal_title: 'Mémoriser vos préférences ?',
+            prefs_modal_body: 'Enregistrer langue, thème, taille de texte et accès au format JSON local dans ce navigateur ?',
+            prefs_accept_btn: 'Oui, mémoriser',
+            prefs_decline_btn: 'Non, uniquement cette fois',
         },
         ar: {
             brand_name: 'الأطلس الموسيقي الجغرافي',
@@ -1049,6 +1254,13 @@
             trans_no_lyrics: 'لم تُسجّل كلمات لهذه الأغنية بعد.',
             trans_empty: 'اختر أغنية من الخريطة أو البحث لعرض كلماتها وترجمتها.',
             trans_switch_song: 'تغيير الأغنية:',
+            trans_lookup_hint: 'تحقق من الكلمات في المصادر الخارجية قبل الموافقة أو أضف مقتطفًا مصرحًا به.',
+            trans_lookup_genius: 'ابحث في Genius',
+            trans_lookup_web: 'ابحث عن الكلمات',
+            trans_edit_lyrics: 'إضافة / تعديل الكلمات',
+            admin_lyrics_ok: 'توجد كلمات',
+            admin_lyrics_missing: 'بدون كلمات',
+            admin_lookup_lyrics: 'بحث عن الكلمات',
 
             floating_auth: 'تسجيل الدخول',
             floating_political: 'خريطة سياسية',
@@ -1103,6 +1315,40 @@
             timeline_pin_title: 'تثبيت موضع لوحة الخط الزمني',
             timeline_reset_pos_title: 'إعادة إلى الزاوية العلوية اليمنى',
             timeline_resize_title: 'اسحب لتغيير الحجم',
+            area_map: 'الخريطة الموسيقية',
+            area_library: 'المكتبة',
+            area_forum: 'المنتدى',
+            topbar_welcome_btn: 'البداية',
+            nav_view_menu: 'إعدادات العرض',
+            nav_rail_labels_show: 'إظهار الأسماء',
+            nav_rail_labels_hide: 'إخفاء الأسماء',
+            welcome_title: 'الأطلس الموسيقي الجغرافي',
+            welcome_subtitle: 'اختر اللغة والمظهر وحجم الخط وطريقة الدخول قبل البدء.',
+            welcome_lang_label: 'لغة المنصة',
+            welcome_access_title: 'كيف تود الدخول؟',
+            welcome_btn_login: 'تسجيل الدخول / إنشاء حساب',
+            welcome_btn_login_only: 'تسجيل الدخول',
+            welcome_btn_register: 'إنشاء حساب',
+            welcome_role_matrix_title: 'الدخول أو التسجيل حسب الدور',
+            role_user_short: 'مستخدم',
+            role_mod_short: 'مشرف',
+            role_owner_short: 'مالك',
+            welcome_role_login_short: 'دخول',
+            welcome_role_register_short: 'تسجيل',
+            welcome_btn_guest: 'الدخول كضيف',
+            welcome_guest_note: 'يمكن للضيف تصفح الخريطة والمكتبة والمنتدى؛ للمساهمة يرجى تسجيل الدخول.',
+            welcome_dest_title: 'إلى أين تريد الانتقال؟',
+            welcome_dest_subtitle: 'يمكنك التبديل بين الأقسام الثلاثة في أي وقت من الشريط العلوي.',
+            welcome_card_map_desc: 'استكشف الأغاني والتضاريس والفلاتر والخط الزمني.',
+            welcome_card_lib_desc: 'تصفح وارفع الأبحاث وملفات PDF والرسوم الجغرافية.',
+            welcome_card_forum_desc: 'شارك في النقاشات الأكاديمية والمقترحات.',
+            welcome_back_btn: 'العودة للإعدادات',
+            welcome_active_session: 'الجلسة النشطة:',
+            welcome_continue_dest: 'اختر القسم',
+            prefs_modal_title: 'حفظ تفضيلاتك؟',
+            prefs_modal_body: 'هل تريد حفظ اللغة والمظهر وحجم الخط كملف JSON محلي في هذا المتصفح للزيارات القادمة؟',
+            prefs_accept_btn: 'نعم، احفظها هنا',
+            prefs_decline_btn: 'لا، لهذه الزيارة فقط',
         },
         pt: {
             brand_name: 'Atlas Musical',
@@ -1232,6 +1478,13 @@
             trans_no_lyrics: 'Esta canção ainda não possui letra cadastrada.',
             trans_empty: 'Selecione uma canção no mapa para consultar e traduzir sua letra.',
             trans_switch_song: 'Trocar canção:',
+            trans_lookup_hint: 'Consulte a letra em fontes externas para verificar antes de aprovar ou adicione um trecho permitido.',
+            trans_lookup_genius: 'Buscar no Genius',
+            trans_lookup_web: 'Buscar letra na web',
+            trans_edit_lyrics: 'Adicionar / editar letra',
+            admin_lyrics_ok: 'Com letra',
+            admin_lyrics_missing: 'Sem letra',
+            admin_lookup_lyrics: 'Buscar letra',
 
             floating_auth: 'Entrar',
             floating_political: 'Mapa Político',
@@ -1286,6 +1539,40 @@
             timeline_pin_title: 'Fixar (pinar) posição do quadro',
             timeline_reset_pos_title: 'Voltar ao canto superior direito',
             timeline_resize_title: 'Arraste para redimensionar',
+            area_map: 'Mapa Musical',
+            area_library: 'Biblioteca',
+            area_forum: 'Fórum',
+            topbar_welcome_btn: 'Início',
+            nav_view_menu: 'Vista do menu',
+            nav_rail_labels_show: 'Expandir nomes',
+            nav_rail_labels_hide: 'Recolher nomes',
+            welcome_title: 'Atlas Musical Geográfico',
+            welcome_subtitle: 'Configure idioma, aparência, tamanho do texto e acesso antes de começar.',
+            welcome_lang_label: 'Idioma da plataforma',
+            welcome_access_title: 'Como deseja entrar?',
+            welcome_btn_login: 'Entrar / Criar conta',
+            welcome_btn_login_only: 'Entrar',
+            welcome_btn_register: 'Criar conta',
+            welcome_role_matrix_title: 'Entrar ou registrar por função',
+            role_user_short: 'Usuário',
+            role_mod_short: 'Moderador',
+            role_owner_short: 'Proprietário',
+            welcome_role_login_short: 'Entrar',
+            welcome_role_register_short: 'Registrar',
+            welcome_btn_guest: 'Entrar como Visitante',
+            welcome_guest_note: 'Visitantes podem explorar o mapa, ler pesquisas e ver o fórum; faça login para enviar conteúdo.',
+            welcome_dest_title: 'Para onde você quer ir?',
+            welcome_dest_subtitle: 'Você poderá alternar entre as três áreas a qualquer momento pela barra superior.',
+            welcome_card_map_desc: 'Explore canções geolocalizadas, relevos, filtros e linha do tempo.',
+            welcome_card_lib_desc: 'Consulte e envie pesquisas, PDFs e infográficos territoriais.',
+            welcome_card_forum_desc: 'Participe de debates acadêmicos e propostas.',
+            welcome_back_btn: 'Voltar às opções',
+            welcome_active_session: 'Sessão ativa:',
+            welcome_continue_dest: 'Escolher seção',
+            prefs_modal_title: 'Lembrar suas preferências?',
+            prefs_modal_body: 'Deseja salvar idioma, tema, tamanho de letra e entrada em JSON local neste navegador para próximas visitas?',
+            prefs_accept_btn: 'Sim, lembrar aqui',
+            prefs_decline_btn: 'Não, só desta vez',
         },
         ru: {
             brand_name: 'Музыкальный Атлас',
@@ -1415,6 +1702,13 @@
             trans_no_lyrics: 'Текст этой песни пока не добавлен.',
             trans_empty: 'Выберите песню на карте или в поиске, чтобы перевести текст.',
             trans_switch_song: 'Сменить песню:',
+            trans_lookup_hint: 'Проверьте текст песни во внешних источниках перед одобрением или добавьте разрешённый фрагмент.',
+            trans_lookup_genius: 'Найти на Genius',
+            trans_lookup_web: 'Искать текст в сети',
+            trans_edit_lyrics: 'Добавить / изменить',
+            admin_lyrics_ok: 'Есть текст',
+            admin_lyrics_missing: 'Без текста',
+            admin_lookup_lyrics: 'Найти текст',
 
             floating_auth: 'Войти',
             floating_political: 'Политическая',
@@ -1469,10 +1763,59 @@
             timeline_pin_title: 'Закрепить положение панели',
             timeline_reset_pos_title: 'Вернуть в правый верхний угол',
             timeline_resize_title: 'Потяните, чтобы изменить размер',
+            area_map: 'Музыкальная карта',
+            area_library: 'Библиотека',
+            area_forum: 'Форум',
+            topbar_welcome_btn: 'Главная',
+            nav_view_menu: 'Вид меню',
+            nav_rail_labels_show: 'Показать названия',
+            nav_rail_labels_hide: 'Скрыть названия',
+            welcome_title: 'Музыкальный Географический Атлас',
+            welcome_subtitle: 'Выберите язык, тему оформления, размер текста и способ входа.',
+            welcome_lang_label: 'Язык платформы',
+            welcome_access_title: 'Как вы хотите войти?',
+            welcome_btn_login: 'Войти / Создать аккаунт',
+            welcome_btn_login_only: 'Войти',
+            welcome_btn_register: 'Создать аккаунт',
+            welcome_role_matrix_title: 'Вход и регистрация по роли',
+            role_user_short: 'Пользователь',
+            role_mod_short: 'Модератор',
+            role_owner_short: 'Владелец',
+            welcome_role_login_short: 'Войти',
+            welcome_role_register_short: 'Регистрация',
+            welcome_btn_guest: 'Войти как гость',
+            welcome_guest_note: 'Гости могут изучать карту, читать библиотеку и форум; для публикации требуется вход.',
+            welcome_dest_title: 'Куда перейти дальше?',
+            welcome_dest_subtitle: 'Вы сможете переключаться между разделами в любое время через верхнюю панель.',
+            welcome_card_map_desc: 'Изучайте песни на карте, рельеф, фильтры и ленту времени.',
+            welcome_card_lib_desc: 'Просматривайте и публикуйте исследования, PDF и карты.',
+            welcome_card_forum_desc: 'Обсуждайте методику и географию музыки с сообществом.',
+            welcome_back_btn: 'Назад к настройкам',
+            welcome_active_session: 'Текущая сессия:',
+            welcome_continue_dest: 'Выбрать раздел',
+            prefs_modal_title: 'Запомнить ваши настройки?',
+            prefs_modal_body: 'Сохранить язык, тему, размер шрифта и режим входа в локальный JSON этого браузера?',
+            prefs_accept_btn: 'Да, запомнить',
+            prefs_decline_btn: 'Нет, только сейчас',
         },
     };
 
-    const stored = (localStorage.getItem('atlas_taxonomy_lang') || 'es').toLowerCase();
+    const storedJsonRaw = localStorage.getItem('atlas_user_preferences_v1');
+    let storedLang = localStorage.getItem('atlas_taxonomy_lang') || '';
+    if (!storedLang && storedJsonRaw) {
+        try {
+            const parsedPrefs = JSON.parse(storedJsonRaw);
+            if (parsedPrefs && typeof parsedPrefs.lang === 'string') storedLang = parsedPrefs.lang;
+        } catch (_e) { }
+    }
+    if (!storedLang) {
+        try {
+            const sessRaw = sessionStorage.getItem('atlas_session_prefs_v1');
+            const parsedSess = sessRaw ? JSON.parse(sessRaw) : null;
+            if (parsedSess && typeof parsedSess.lang === 'string') storedLang = parsedSess.lang;
+        } catch (_e) { }
+    }
+    const stored = (storedLang || 'es').toLowerCase();
     window.currentUiLang = SUPPORTED_LANGS.includes(stored) ? stored : 'es';
     window.currentTaxonomyLang = window.currentUiLang;
 
@@ -1492,10 +1835,12 @@
         const lang = window.currentUiLang || 'es';
         document.documentElement.setAttribute('lang', lang);
 
-        const langSel = document.getElementById('ui-lang-selector');
-        if (langSel && langSel.value !== lang) {
-            langSel.value = lang;
-        }
+        ['ui-lang-selector', 'topbar-lang-selector', 'welcome-lang-select'].forEach(selId => {
+            const langSel = document.getElementById(selId);
+            if (langSel && langSel.value !== lang) {
+                langSel.value = lang;
+            }
+        });
 
         document.querySelectorAll('[data-i18n]').forEach(el => {
             const key = el.getAttribute('data-i18n');
@@ -1520,7 +1865,11 @@
         if (!SUPPORTED_LANGS.includes(next)) return;
         window.currentUiLang = next;
         window.currentTaxonomyLang = next;
-        localStorage.setItem('atlas_taxonomy_lang', next);
+        if (window.AtlasPrefs && typeof window.AtlasPrefs.update === 'function') {
+            window.AtlasPrefs.update({ lang: next });
+        } else {
+            localStorage.setItem('atlas_taxonomy_lang', next);
+        }
 
         window.applyUiTranslations();
 
@@ -1539,8 +1888,8 @@
         if (typeof window.refreshTimelineUI === 'function') {
             window.refreshTimelineUI();
         }
-        if (typeof window.refreshRailLockUI === 'function') {
-            window.refreshRailLockUI();
+        if (typeof window.refreshRailViewUI === 'function') {
+            window.refreshRailViewUI();
         }
         if (typeof window.applyRoleUI === 'function') {
             window.applyRoleUI();
@@ -1556,14 +1905,19 @@
                 }
             }
         }
+        if (typeof window.refreshWelcomeAndWorkspaceLabels === 'function') {
+            window.refreshWelcomeAndWorkspaceLabels();
+        }
     };
 
     document.addEventListener('DOMContentLoaded', () => {
-        const sel = document.getElementById('ui-lang-selector');
-        if (sel) {
-            sel.value = window.currentUiLang;
-            sel.addEventListener('change', () => window.setAtlasLanguage(sel.value));
-        }
+        ['ui-lang-selector', 'topbar-lang-selector', 'welcome-lang-select'].forEach(selId => {
+            const sel = document.getElementById(selId);
+            if (sel) {
+                sel.value = window.currentUiLang;
+                sel.addEventListener('change', () => window.setAtlasLanguage(sel.value));
+            }
+        });
         window.applyUiTranslations();
     });
 })();

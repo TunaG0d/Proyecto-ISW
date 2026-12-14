@@ -972,9 +972,9 @@ function renderLocalityAssociatedSongs(targetLat, targetLng) {
 
         card.innerHTML = `
             <div class="locality-song-info">
-                <h4>${song.title}</h4>
-                <p class="locality-song-artist">${song.artist}</p>
-                <span class="locality-song-distance">${distLabel} &bull; ${song.terrain || song.country || 'Relieve'}</span>
+                <h4>${escapeHtmlAttr(song.title)}</h4>
+                <p class="locality-song-artist">${escapeHtmlAttr(song.artist)}</p>
+                <span class="locality-song-distance">${escapeHtmlAttr(distLabel)} &bull; ${escapeHtmlAttr(song.terrain || song.country || 'Relieve')}</span>
             </div>
             <button class="btn-locality-fly" title="Ver detalle de canción">
                 <i data-lucide="arrow-right"></i>
@@ -1506,8 +1506,23 @@ function escapeHtmlAttr(str) {
     return String(str || '')
         .replace(/&/g, '&amp;')
         .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
+}
+
+function safeHttpUrl(raw) {
+    const val = String(raw || '').trim();
+    if (!val) return '';
+    try {
+        const parsed = new URL(val, window.location.origin);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+            return parsed.href;
+        }
+    } catch (_err) {
+        return '';
+    }
+    return '';
 }
 
 function getCategoryOptionsWithCounts(catKey) {
@@ -2110,8 +2125,8 @@ function renderSearchResultsStrip(matches) {
                     return `
                         <button type="button" class="search-result-item ${isActive ? 'active' : ''}" data-song-id="${song.id}">
                             <div class="search-result-meta">
-                                <div class="search-result-title">${song.title}${yearTag}</div>
-                                <div class="search-result-sub">${song.artist} &bull; ${song.genre || song.terrain || song.country || 'América Latina'}</div>
+                                <div class="search-result-title">${escapeHtmlAttr(song.title)}${yearTag}</div>
+                                <div class="search-result-sub">${escapeHtmlAttr(song.artist)} &bull; ${escapeHtmlAttr(song.genre || song.terrain || song.country || 'América Latina')}</div>
                             </div>
                             <span class="search-result-badge">${geomLabel}</span>
                         </button>
@@ -2171,8 +2186,8 @@ function renderEmptySearchState() {
                 <div class="fuzzy-suggestion-list">
                     ${similar.map(item => `
                         <button type="button" class="fuzzy-suggestion-btn" data-fuzzy-song-id="${item.song.id}">
-                            <span><strong>${item.song.title}</strong> — ${item.song.artist}</span>
-                            <span class="fuzzy-reason-tag">${item.reason}</span>
+                            <span><strong>${escapeHtmlAttr(item.song.title)}</strong> — ${escapeHtmlAttr(item.song.artist)}</span>
+                            <span class="fuzzy-reason-tag">${escapeHtmlAttr(item.reason)}</span>
                         </button>
                     `).join('')}
                 </div>
@@ -2316,10 +2331,10 @@ function renderSuggestions(query) {
                 item.className = 'suggestion-item';
                 item.innerHTML = `
                     <div class="suggestion-info">
-                        <h4>${song.title}</h4>
-                        <p>${song.artist} &bull; ${song.locality || song.country || 'América Latina'}</p>
+                        <h4>${escapeHtmlAttr(song.title)}</h4>
+                        <p>${escapeHtmlAttr(song.artist)} &bull; ${escapeHtmlAttr(song.locality || song.country || 'América Latina')}</p>
                     </div>
-                    <span class="fuzzy-reason-tag">${reason}</span>
+                    <span class="fuzzy-reason-tag">${escapeHtmlAttr(reason)}</span>
                 `;
                 item.addEventListener('click', () => {
                     selectSong(song, true);
@@ -2328,7 +2343,7 @@ function renderSuggestions(query) {
                 suggestionsDropdown.appendChild(item);
             });
         } else {
-            suggestionsDropdown.innerHTML = `<div class="suggestion-item empty">No se encontraron canciones para "${query}"</div>`;
+            suggestionsDropdown.innerHTML = `<div class="suggestion-item empty">No se encontraron canciones para "${escapeHtmlAttr(query)}"</div>`;
         }
         suggestionsDropdown.classList.remove('hidden');
         return;
@@ -2342,8 +2357,8 @@ function renderSuggestions(query) {
 
         item.innerHTML = `
             <div class="suggestion-info">
-                <h4>${song.title}</h4>
-                <p>${song.artist} &bull; ${song.genre || song.locality || song.terrain || 'América Latina'}</p>
+                <h4>${escapeHtmlAttr(song.title)}</h4>
+                <p>${escapeHtmlAttr(song.artist)} &bull; ${escapeHtmlAttr(song.genre || song.locality || song.terrain || 'América Latina')}</p>
             </div>
             <span class="badge approved" style="font-size:0.68rem;">${geomLabel}</span>
         `;
@@ -2467,14 +2482,14 @@ function selectSong(song, shouldFlyTo = true, openSongPanel = true, { pushHistor
         tagsHtml = `<div class="tags-container">
             ${relCodes.map(c => {
                 const lbl = window.getLocalizedTagLabel(c);
-                return `<span class="tag-pill" onclick="applyFilterToSearch('${escAttr(lbl)}')">#${lbl}</span>`;
+                return `<span class="tag-pill" onclick="applyFilterToSearch('${escapeHtmlAttr(lbl)}')">#${escapeHtmlAttr(lbl)}</span>`;
             }).join('')}
         </div>`;
     } else {
         let tagsList = Array.isArray(song.tags) ? song.tags : (song.tags ? song.tags.split(',') : []);
         if (tagsList.length > 0) {
             tagsHtml = `<div class="tags-container">
-                ${tagsList.map(t => `<span class="tag-pill" onclick="applyFilterToSearch('${escAttr(t.trim())}')">#${t.trim()}</span>`).join('')}
+                ${tagsList.map(t => `<span class="tag-pill" onclick="applyFilterToSearch('${escapeHtmlAttr(t.trim())}')">#${escapeHtmlAttr(t.trim())}</span>`).join('')}
                </div>`;
         }
     }
@@ -2482,7 +2497,7 @@ function selectSong(song, shouldFlyTo = true, openSongPanel = true, { pushHistor
     // Utilidad pedagógica
     const pedagogicalHtml = song.pedagogicalUse
         ? `<div class="admin-pedagogical-box">
-             <strong>${_tr('card_pedagogy', 'Utilidad Pedagógica')}:</strong> ${song.pedagogicalUse}
+             <strong>${_tr('card_pedagogy', 'Utilidad Pedagógica')}:</strong> ${escapeHtmlAttr(song.pedagogicalUse)}
            </div>`
         : '';
 
@@ -2506,13 +2521,13 @@ function selectSong(song, shouldFlyTo = true, openSongPanel = true, { pushHistor
         <div class="selected-song-card">
             <div class="song-card-header">
                 <div>
-                    <h3 class="song-card-title">${song.title}</h3>
-                    <span class="song-card-artist">${song.artist}${song.releaseYear ? ` &bull; ${song.releaseYear}` : ''}</span>
+                    <h3 class="song-card-title">${escapeHtmlAttr(song.title)}</h3>
+                    <span class="song-card-artist">${escapeHtmlAttr(song.artist)}${song.releaseYear ? ` &bull; ${escapeHtmlAttr(song.releaseYear)}` : ''}</span>
                     ${song.submittedByName ? `
                         <div class="song-contributor-meta">
-                            <span>${_tr('contrib_by', 'Aporte de')} ${song.submittedByName}</span>
+                            <span>${_tr('contrib_by', 'Aporte de')} ${escapeHtmlAttr(song.submittedByName)}</span>
                             ${song.submittedByIsContributor ? `<span class="badge badge-contributor">${_tr('badge_contributor', 'Contribuyente')}</span>` : ''}
-                            ${song.submittedByCountry ? `<span class="badge badge-country">${song.submittedByCountry}</span>` : ''}
+                            ${song.submittedByCountry ? `<span class="badge badge-country">${escapeHtmlAttr(song.submittedByCountry)}</span>` : ''}
                         </div>
                     ` : ''}
                 </div>
@@ -2524,7 +2539,7 @@ function selectSong(song, shouldFlyTo = true, openSongPanel = true, { pushHistor
             ${embedHtml}
 
             <div style="display:flex; align-items:center; gap:0.5rem; margin:0.6rem 0; flex-wrap:wrap;">
-                ${song.terrain ? `<span class="badge" style="background:rgba(162,155,254,0.15); color:var(--primary-light);"><i data-lucide="mountain"></i> ${song.terrain}</span>` : ''}
+                ${song.terrain ? `<span class="badge" style="background:rgba(162,155,254,0.15); color:var(--primary-light);"><i data-lucide="mountain"></i> ${escapeHtmlAttr(song.terrain)}</span>` : ''}
             </div>
 
             ${classifiedHtml}
@@ -2553,7 +2568,7 @@ function selectSong(song, shouldFlyTo = true, openSongPanel = true, { pushHistor
                     <i data-lucide="book-open"></i>
                     <span>${_tr('card_context', 'Contexto Territorial y Cultural')}</span>
                 </div>
-                <p class="context-box-text">${song.context}</p>
+                <p class="context-box-text">${escapeHtmlAttr(song.context)}</p>
             </div>
 
             ${pedagogicalHtml}
@@ -2648,6 +2663,42 @@ window.switchSongFromPanel = function (songIdStr, stayOnTab) {
     if (stayOnTab) switchTab(stayOnTab);
 };
 
+/* Enlaces externos autorizados para revisar o editar la letra sin infringir derechos de autor */
+function buildLyricsExternalSearchUrls(song) {
+    const baseQuery = `${(song && song.title) || ''} ${(song && song.artist) || ''}`.trim();
+    return {
+        geniusUrl: `https://genius.com/search?q=${encodeURIComponent(baseQuery)}`,
+        webUrl: `https://www.google.com/search?q=${encodeURIComponent(`${baseQuery} lyrics letra`.trim())}`
+    };
+}
+
+function buildLyricsLookupActionsHtml(song) {
+    if (!song) return '';
+    const { geniusUrl, webUrl } = buildLyricsExternalSearchUrls(song);
+    const editBtnHtml = isStaffUser()
+        ? `<button type="button" class="btn-lyrics-lookup btn-lyrics-edit" onclick="openEditSongModal(${song.id}, true)">
+                <i data-lucide="edit-3"></i> ${_tr('trans_edit_lyrics', 'Pegar / editar letra')}
+           </button>`
+        : '';
+    return `
+        <div class="lyrics-lookup-box">
+            <p class="lyrics-lookup-hint">
+                <i data-lucide="external-link"></i>
+                <span>${_tr('trans_lookup_hint', 'Consulta la letra en fuentes externas para verificarla antes de aprobar o edita un extracto permitido.')}</span>
+            </p>
+            <div class="lyrics-lookup-actions">
+                <a href="${geniusUrl}" target="_blank" rel="noopener noreferrer" class="btn-lyrics-lookup">
+                    <i data-lucide="search"></i> ${_tr('trans_lookup_genius', 'Buscar en Genius')}
+                </a>
+                <a href="${webUrl}" target="_blank" rel="noopener noreferrer" class="btn-lyrics-lookup">
+                    <i data-lucide="globe"></i> ${_tr('trans_lookup_web', 'Buscar letra en la web')}
+                </a>
+                ${editBtnHtml}
+            </div>
+        </div>
+    `;
+}
+
 function renderTranslatePanel(song) {
     const container = document.getElementById('translate-panel-content');
     if (!container) return;
@@ -2701,7 +2752,8 @@ function renderTranslatePanel(song) {
                 </div>` : ''}
             </div>
             <div class="lyrics-status hidden" id="lyrics-status-${song.id}"></div>
-            <div class="lyrics-body dedicated-lyrics-body" id="lyrics-body-${song.id}">${hasLyrics ? song.lyrics : _tr('trans_no_lyrics', 'Esta canción aún no cuenta con letra registrada.')}</div>
+            <div class="lyrics-body dedicated-lyrics-body" id="lyrics-body-${song.id}">${hasLyrics ? escapeHtmlAttr(song.lyrics) : _tr('trans_no_lyrics', 'Esta canción aún no cuenta con letra registrada.')}</div>
+            ${buildLyricsLookupActionsHtml(song)}
         </div>
     `;
 
@@ -2857,8 +2909,8 @@ function renderDiscussionPanel(song) {
                     ${matches.map(s => `
                         <button type="button" class="discussion-picker-item ${s.id === selectedSongId ? 'is-current' : ''}" onclick="selectSongForDiscussion('${s.id}')">
                             <div class="discussion-picker-info">
-                                <strong>${s.title}</strong>
-                                <span>${s.artist}${s.country ? ` &bull; ${s.country}` : ''}${s.releaseYear ? ` &bull; ${s.releaseYear}` : ''}</span>
+                                <strong>${escapeHtmlAttr(s.title)}</strong>
+                                <span>${escapeHtmlAttr(s.artist)}${s.country ? ` &bull; ${escapeHtmlAttr(s.country)}` : ''}${s.releaseYear ? ` &bull; ${escapeHtmlAttr(s.releaseYear)}` : ''}</span>
                             </div>
                             <i data-lucide="message-square" class="discussion-picker-icon"></i>
                         </button>
@@ -2875,7 +2927,7 @@ function renderDiscussionPanel(song) {
             <form class="comment-new-form" id="comment-form-${effectiveSong.id}">
                 <div class="comment-identity-bar">
                     <i data-lucide="user-check"></i>
-                    <span><strong>${activePubName}</strong> &bull; ${currentUser.profileType}</span>
+                    <span><strong>${escapeHtmlAttr(activePubName)}</strong> &bull; ${escapeHtmlAttr(currentUser.profileType)}</span>
                 </div>
                 <textarea class="comment-textarea" rows="3" placeholder="${_tr('disc_placeholder', 'Aporta una observación pedagógica, detalle geográfico o cultural...')}" required></textarea>
                 <div class="comment-form-feedback hidden" id="comment-feedback-${effectiveSong.id}"></div>
@@ -2902,8 +2954,8 @@ function renderDiscussionPanel(song) {
             <div class="dedicated-song-banner-top">
                 <div class="dedicated-song-info">
                     <span class="dedicated-song-kicker">${_tr('disc_active', 'Discusión activa')}</span>
-                    <h4>${effectiveSong.title}</h4>
-                    <p>${effectiveSong.artist}${effectiveSong.releaseYear ? ` &bull; ${effectiveSong.releaseYear}` : ''}${effectiveSong.country ? ` &bull; ${effectiveSong.country}` : ''}</p>
+                    <h4>${escapeHtmlAttr(effectiveSong.title)}</h4>
+                    <p>${escapeHtmlAttr(effectiveSong.artist)}${effectiveSong.releaseYear ? ` &bull; ${escapeHtmlAttr(effectiveSong.releaseYear)}` : ''}${effectiveSong.country ? ` &bull; ${escapeHtmlAttr(effectiveSong.country)}` : ''}</p>
                 </div>
                 <div class="dedicated-banner-actions">
                     <button type="button" class="btn-back-to-song" onclick="openDiscussionSongList()">
@@ -2923,6 +2975,8 @@ function renderDiscussionPanel(song) {
                 </span>
                 <span class="badge approved" id="comments-count-${effectiveSong.id}">...</span>
             </div>
+
+            <div class="song-forum-bridge hidden" id="song-forum-bridge-${effectiveSong.id}"></div>
 
             <div class="discussion-comments-list" id="comments-list-${effectiveSong.id}">
                 <p style="font-size:0.75rem; color:var(--text-muted); padding:0.5rem 0;">Cargando aportes comunitarios...</p>
@@ -2957,6 +3011,7 @@ async function loadSongComments(songId) {
         railBadgeEl.classList.toggle('hidden', comments.length === 0);
     }
 
+    refreshSongForumBridge(songId);
     if (!listEl) return;
 
     if (comments.length === 0) {
@@ -2980,7 +3035,7 @@ async function loadSongComments(songId) {
             ? `<span class="badge badge-contributor badge-inline-xs">Contribuyente</span>`
             : '';
         const countryHtml = c.authorCountry
-            ? `<span class="badge badge-country badge-inline-xs">${c.authorCountry}</span>`
+            ? `<span class="badge badge-country badge-inline-xs">${escapeHtmlAttr(c.authorCountry)}</span>`
             : '';
         const editedBadgeHtml = c.editedAt
             ? `<span class="comment-edited-tag" title="Editado el ${formatFullDateTime(c.editedAt)}">(editado)</span>`
@@ -3005,11 +3060,11 @@ async function loadSongComments(songId) {
             <div class="discussion-comment-item" id="comment-card-${c.id}">
                 <div class="comment-meta">
                     <div class="comment-author-wrap">
-                        <span class="comment-author">${c.author}</span>
+                        <span class="comment-author">${authorEsc}</span>
                         ${verifiedHtml}
                         ${contributorHtml}
                         ${countryHtml}
-                        <span class="comment-role">${c.role || 'Usuario'}</span>
+                        <span class="comment-role">${escapeHtmlAttr(c.role || 'Usuario')}</span>
                         ${editedBadgeHtml}
                     </div>
                     <div class="comment-meta-right">
@@ -3019,13 +3074,94 @@ async function loadSongComments(songId) {
                         ${delBtnHtml}
                     </div>
                 </div>
-                <p class="comment-body" id="comment-body-${c.id}">${c.content}</p>
+                <p class="comment-body" id="comment-body-${c.id}">${escapeHtmlAttr(c.content)}</p>
+                <div class="comment-forum-footer">
+                    <button type="button" class="btn-comment-to-forum"
+                        data-comment-id="${c.id}"
+                        data-author="${authorEsc}"
+                        data-excerpt="${escapeHtmlAttr(String(c.content || ''))}"
+                        onclick="startForumFromCommentBtn(this, ${songId})"
+                        title="Iniciar un debate en el Foro citando este comentario">
+                        <i data-lucide="messages-square"></i> Debatir en el Foro
+                    </button>
+                </div>
             </div>
         `;
     }).join('');
 
     if (window.lucide) lucide.createIcons();
 }
+
+async function refreshSongForumBridge(songId) {
+    const bridgeEl = document.getElementById(`song-forum-bridge-${songId}`);
+    if (!bridgeEl) return;
+    const song = songsDatabase.find(s => s.id === songId);
+    const songLabel = song ? `${song.title} — ${song.artist}` : '';
+
+    const res = await apiRequest(`${API_BASE}/forum/threads?songId=${songId}`);
+    const threads = (res && res.success && Array.isArray(res.threads)) ? res.threads : [];
+
+    bridgeEl.classList.remove('hidden');
+
+    if (threads.length === 0) {
+        bridgeEl.innerHTML = `
+            <span class="song-forum-bridge-label"><i data-lucide="messages-square"></i> Sin hilos vinculados en el Foro</span>
+            <button type="button" class="btn-forum-bridge-action" onclick="startForumForSong(${songId})">
+                Abrir debate en el Foro
+            </button>
+        `;
+    } else {
+        const countWord = threads.length === 1 ? '1 debate en el Foro' : `${threads.length} debates en el Foro`;
+        bridgeEl.innerHTML = `
+            <span class="song-forum-bridge-label"><i data-lucide="messages-square"></i> ${countWord} sobre esta canción</span>
+            <button type="button" class="btn-forum-bridge-action" onclick="openForumForSong(${songId}, '${escapeHtmlAttr(songLabel)}', ${threads.length === 1 ? threads[0].id : 'null'})">
+                ${threads.length === 1 ? 'Ir al hilo' : 'Ver debates'}
+            </button>
+        `;
+    }
+    if (window.lucide) lucide.createIcons();
+}
+
+window.startForumForSong = function (songId) {
+    if (!currentUser) {
+        openAuthModal('login');
+        return;
+    }
+    const song = songsDatabase.find(s => s.id === songId);
+    if (!song || typeof window.openForumFromSongComment !== 'function') return;
+    window.openForumFromSongComment({
+        songId: song.id,
+        songTitle: song.title,
+        songArtist: song.artist,
+        commentId: null,
+        commentAuthor: '',
+        commentText: ''
+    });
+};
+
+window.startForumFromCommentBtn = function (btnEl, songId) {
+    if (!currentUser) {
+        openAuthModal('login');
+        return;
+    }
+    if (!btnEl || typeof window.openForumFromSongComment !== 'function') return;
+    const song = songsDatabase.find(s => s.id === songId);
+    window.openForumFromSongComment({
+        songId: song ? song.id : songId,
+        songTitle: song ? song.title : `Canción #${songId}`,
+        songArtist: song ? song.artist : '',
+        commentId: parseInt(btnEl.getAttribute('data-comment-id') || '0', 10) || null,
+        commentAuthor: btnEl.getAttribute('data-author') || 'Usuario',
+        commentText: btnEl.getAttribute('data-excerpt') || ''
+    });
+};
+
+window.focusSongById = function (songId) {
+    const id = parseInt(songId, 10);
+    const song = songsDatabase.find(s => s.id === id);
+    if (!song) return;
+    selectSong(song, true, true);
+};
 
 window.startEditComment = (commentId, songId) => {
     const bodyEl = document.getElementById(`comment-body-${commentId}`);
@@ -3569,7 +3705,8 @@ function updateSidebarButtonsUI() {
         btnToggleDock.classList.toggle('active', isDockRight);
         const dockTitle = isDockRight ? "Mover menú a la izquierda" : "Mover menú a la derecha";
         btnToggleDock.title = dockTitle;
-        btnToggleDock.innerHTML = `<i data-lucide="arrow-left-right"></i><span class="rail-tooltip" id="dock-tooltip">${dockTitle}</span>`;
+        const dockLabel = document.getElementById('dock-option-label');
+        if (dockLabel) dockLabel.textContent = dockTitle;
     }
 
     if (btnToggleExpand) {
@@ -3577,7 +3714,15 @@ function updateSidebarButtonsUI() {
         const expandTitle = isExpanded ? "Contraer ancho del menú" : "Expandir ancho del menú";
         btnToggleExpand.title = expandTitle;
         const expandIcon = isExpanded ? 'minimize-2' : 'maximize-2';
-        btnToggleExpand.innerHTML = `<i data-lucide="${expandIcon}"></i><span class="rail-tooltip" id="expand-tooltip">${expandTitle}</span>`;
+        const expandLabel = document.getElementById('expand-option-label');
+        if (expandLabel) expandLabel.textContent = expandTitle;
+        const oldExpIcon = document.getElementById('toggle-expand-icon');
+        if (oldExpIcon) {
+            const fresh = document.createElement('i');
+            fresh.id = 'toggle-expand-icon';
+            fresh.setAttribute('data-lucide', expandIcon);
+            oldExpIcon.replaceWith(fresh);
+        }
     }
 
     if (btnToggleSidebar) {
@@ -3655,40 +3800,30 @@ function updateResetViewButtonUI() {
 }
 
 function initNavigation() {
-    const iconRail = document.querySelector('.icon-rail');
-    const lockRailBtn = document.getElementById('btn-lock-rail');
-    const lockRailTooltip = document.getElementById('lock-rail-tooltip');
-    let railClickCollapseLock = false;
-    let railHoverTimer = null;
-    let railHoverLocked = false;
+    const viewMenuBtn = document.getElementById('btn-rail-view-menu');
+    const viewPopover = document.getElementById('rail-view-popover');
+    const toggleLabelsBtn = document.getElementById('btn-toggle-rail-labels');
+    let railLabelsExpanded = false;
 
-    try {
-        railHoverLocked = localStorage.getItem('atlas_rail_hover_locked') === '1';
-    } catch (_e) { }
-
-    const applyRailLockUI = () => {
+    const applyRailLabelsUI = () => {
         if (sidebarDual) {
-            sidebarDual.classList.toggle('is-rail-locked', railHoverLocked);
-            if (railHoverLocked) {
-                sidebarDual.classList.remove('is-rail-hovered');
-            }
+            sidebarDual.classList.toggle('is-rail-hovered', railLabelsExpanded);
         }
-        if (lockRailBtn) {
-            lockRailBtn.classList.toggle('active', railHoverLocked);
-            lockRailBtn.setAttribute('aria-pressed', railHoverLocked ? 'true' : 'false');
-            const labelKey = railHoverLocked ? 'nav_unlock_rail' : 'nav_lock_rail';
-            const labelText = _tr(labelKey, railHoverLocked ? 'Desbloquear menú lateral' : 'Bloquear menú lateral');
-            lockRailBtn.setAttribute('title', labelText);
-            lockRailBtn.setAttribute('aria-label', labelText);
-            if (lockRailTooltip) {
-                lockRailTooltip.setAttribute('data-i18n', labelKey);
-                lockRailTooltip.textContent = labelText;
+        if (toggleLabelsBtn) {
+            toggleLabelsBtn.classList.toggle('active', railLabelsExpanded);
+            toggleLabelsBtn.setAttribute('aria-pressed', railLabelsExpanded ? 'true' : 'false');
+            const labelKey = railLabelsExpanded ? 'nav_rail_labels_hide' : 'nav_rail_labels_show';
+            const labelText = _tr(labelKey, railLabelsExpanded ? 'Contraer nombres' : 'Expandir nombres');
+            const textEl = document.getElementById('rail-labels-option-text');
+            if (textEl) {
+                textEl.setAttribute('data-i18n', labelKey);
+                textEl.textContent = labelText;
             }
-            const oldIcon = document.getElementById('lock-rail-icon');
+            const oldIcon = document.getElementById('rail-labels-icon');
             if (oldIcon) {
                 const freshIcon = document.createElement('i');
-                freshIcon.id = 'lock-rail-icon';
-                freshIcon.setAttribute('data-lucide', railHoverLocked ? 'lock' : 'unlock');
+                freshIcon.id = 'rail-labels-icon';
+                freshIcon.setAttribute('data-lucide', railLabelsExpanded ? 'chevrons-left' : 'chevrons-right');
                 oldIcon.replaceWith(freshIcon);
                 if (window.lucide && typeof window.lucide.createIcons === 'function') {
                     lucide.createIcons();
@@ -3697,59 +3832,43 @@ function initNavigation() {
         }
     };
 
-    window.refreshRailLockUI = applyRailLockUI;
-    applyRailLockUI();
+    window.refreshRailViewUI = applyRailLabelsUI;
+    applyRailLabelsUI();
 
-    if (lockRailBtn) {
-        lockRailBtn.addEventListener('click', (e) => {
+    if (viewMenuBtn && viewPopover) {
+        viewMenuBtn.addEventListener('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
-            if (railHoverTimer) {
-                clearTimeout(railHoverTimer);
-                railHoverTimer = null;
+            const isOpen = !viewPopover.classList.contains('hidden');
+            viewPopover.classList.toggle('hidden', isOpen);
+            viewMenuBtn.classList.toggle('active', !isOpen);
+            viewMenuBtn.setAttribute('aria-expanded', !isOpen ? 'true' : 'false');
+        });
+        document.addEventListener('click', (e) => {
+            if (!viewPopover.classList.contains('hidden') && !viewPopover.contains(e.target) && !viewMenuBtn.contains(e.target)) {
+                viewPopover.classList.add('hidden');
+                viewMenuBtn.classList.remove('active');
+                viewMenuBtn.setAttribute('aria-expanded', 'false');
             }
-            railHoverLocked = !railHoverLocked;
-            try {
-                localStorage.setItem('atlas_rail_hover_locked', railHoverLocked ? '1' : '0');
-            } catch (_e) { }
-            applyRailLockUI();
         });
     }
 
-    if (iconRail && sidebarDual) {
-        iconRail.addEventListener('mouseenter', () => {
-            if (railHoverLocked || railClickCollapseLock) return;
-            if (railHoverTimer) clearTimeout(railHoverTimer);
-            railHoverTimer = setTimeout(() => {
-                if (!railHoverLocked && !railClickCollapseLock) {
-                    sidebarDual.classList.add('is-rail-hovered');
-                }
-            }, 260);
-        });
-        iconRail.addEventListener('mouseleave', () => {
-            if (railHoverTimer) {
-                clearTimeout(railHoverTimer);
-                railHoverTimer = null;
-            }
-            railClickCollapseLock = false;
-            sidebarDual.classList.remove('is-rail-hovered');
-        });
-        iconRail.querySelectorAll('.rail-btn').forEach(btn => {
-            if (btn.id === 'btn-lock-rail') return;
-            btn.addEventListener('click', () => {
-                if (railHoverTimer) {
-                    clearTimeout(railHoverTimer);
-                    railHoverTimer = null;
-                }
-                railClickCollapseLock = true;
-                sidebarDual.classList.remove('is-rail-hovered');
-            });
+    if (toggleLabelsBtn) {
+        toggleLabelsBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            railLabelsExpanded = !railLabelsExpanded;
+            applyRailLabelsUI();
         });
     }
 
     railBtns.forEach(btn => {
         btn.addEventListener('click', () => {
             const tabId = btn.getAttribute('data-tab');
+            if (railLabelsExpanded) {
+                railLabelsExpanded = false;
+                applyRailLabelsUI();
+            }
             switchTab(tabId);
         });
     });
@@ -4453,11 +4572,15 @@ function renderAdminList() {
         const statusClass = isApproved ? 'is-approved' : (isHidden ? 'is-hidden-review' : (isPending ? 'is-pending' : 'is-rejected'));
         const statusIcon = isApproved ? 'check-circle' : (isDeleted ? 'trash-2' : (isHidden ? 'eye-off' : (isPending ? 'clock' : 'x-circle')));
 
+        const hasLyrics = Boolean(song.lyrics && song.lyrics.trim() !== '');
+        const { geniusUrl } = buildLyricsExternalSearchUrls(song);
+
+        const safeYt = safeHttpUrl(song.ytLink);
         card.innerHTML = `
             <div class="admin-card-header">
                 <div class="admin-card-title-group">
-                    <h4 class="admin-card-title">${song.title}</h4>
-                    <span class="admin-card-artist">${song.artist}${song.submittedByName ? ` &bull; Aporte de ${song.submittedByName}` : ''}</span>
+                    <h4 class="admin-card-title">${escapeHtmlAttr(song.title)}</h4>
+                    <span class="admin-card-artist">${escapeHtmlAttr(song.artist)}${song.submittedByName ? ` &bull; Aporte de ${escapeHtmlAttr(song.submittedByName)}` : ''}</span>
                 </div>
                 <div class="admin-card-badges">
                     ${geomLabel}
@@ -4466,24 +4589,32 @@ function renderAdminList() {
             </div>
 
             <div class="admin-card-meta-line">
-                <span><strong>Localidad:</strong> ${song.locality || 'No especificada'}</span>
+                <span><strong>Localidad:</strong> ${escapeHtmlAttr(song.locality || 'No especificada')}</span>
                 <span class="meta-dot">&bull;</span>
-                <span><strong>Relieve:</strong> ${song.terrain || '—'}</span>
+                <span><strong>Relieve:</strong> ${escapeHtmlAttr(song.terrain || '—')}</span>
             </div>
 
-            <div class="admin-card-details">${song.context}</div>
+            <div class="admin-card-details">${escapeHtmlAttr(song.context)}</div>
 
-            ${song.pedagogicalUse ? `<div class="admin-pedagogical-box"><strong>Pedagogía:</strong> ${song.pedagogicalUse}</div>` : ''}
+            ${song.pedagogicalUse ? `<div class="admin-pedagogical-box"><strong>Pedagogía:</strong> ${escapeHtmlAttr(song.pedagogicalUse)}</div>` : ''}
 
             <div class="admin-card-footer-row">
                 <span class="admin-coords-pill" title="Latitud: ${formatCoordinate(song.lat)}°, Longitud: ${formatCoordinate(song.lng)}°">
                     <i data-lucide="map-pin"></i>
                     <span>${formatCoordinate(song.lat)}°, ${formatCoordinate(song.lng)}°</span>
                 </span>
-                <a href="${song.ytLink}" target="_blank" rel="noopener noreferrer" class="admin-yt-link">
+                <span class="admin-lyrics-pill ${hasLyrics ? 'has-lyrics' : 'no-lyrics'}">
+                    <i data-lucide="file-text"></i>
+                    <span>${hasLyrics ? _tr('admin_lyrics_ok', 'Con letra') : _tr('admin_lyrics_missing', 'Sin letra')}</span>
+                </span>
+                <a href="${escapeHtmlAttr(geniusUrl)}" target="_blank" rel="noopener noreferrer" class="admin-yt-link admin-lyrics-link" title="${escapeHtmlAttr(_tr('trans_lookup_genius', 'Buscar en Genius'))}">
+                    <i data-lucide="external-link"></i>
+                    <span>${_tr('admin_lookup_lyrics', 'Buscar letra')}</span>
+                </a>
+                ${safeYt ? `<a href="${escapeHtmlAttr(safeYt)}" target="_blank" rel="noopener noreferrer" class="admin-yt-link">
                     <i data-lucide="play-circle"></i>
                     <span>Ver en YouTube</span>
-                </a>
+                </a>` : ''}
             </div>
 
             <div class="admin-status-footer ${statusClass}">
@@ -4491,7 +4622,7 @@ function renderAdminList() {
                     <i data-lucide="${statusIcon}"></i>
                     <span>${statusHint}</span>
                 </div>
-                ${song.moderationNote ? `<div class="admin-status-note">${song.moderationNote}</div>` : ''}
+                ${song.moderationNote ? `<div class="admin-status-note">${escapeHtmlAttr(song.moderationNote)}</div>` : ''}
             </div>
 
             <div class="moderation-action-row">
@@ -4667,9 +4798,9 @@ function buildReportCardHtml(r, isOwnerConfidentialView = false) {
         <div class="admin-song-card admin-report-card ${isClosed ? 'is-resolved' : ''} ${r.ownerOnly ? 'is-confidential-report' : ''}">
             <div class="admin-card-header">
                 <div class="admin-card-title-group">
-                    <h4 class="admin-card-title">${r.issueType || 'Reporte comunitario'}</h4>
+                    <h4 class="admin-card-title">${escapeHtmlAttr(r.issueType || 'Reporte comunitario')}</h4>
                     <span class="admin-card-artist">
-                        ${targetTypeLabels[r.targetType] || r.section || 'General'} &bull; Reportado por ${r.reporterName || 'Visitante'} &bull; ${r.createdAt ? new Date(r.createdAt).toLocaleDateString() : ''}
+                        ${escapeHtmlAttr(targetTypeLabels[r.targetType] || r.section || 'General')} &bull; Reportado por ${escapeHtmlAttr(r.reporterName || 'Visitante')} &bull; ${r.createdAt ? new Date(r.createdAt).toLocaleDateString() : ''}
                     </span>
                 </div>
                 <div class="admin-card-badges">
@@ -4677,10 +4808,10 @@ function buildReportCardHtml(r, isOwnerConfidentialView = false) {
                     <span class="badge ${statusBadgeClass}">${statusLabel}</span>
                 </div>
             </div>
-            ${r.reportedUserName ? `<div class="admin-card-meta-line"><strong>Implicado:</strong> ${r.reportedUserName}${r.reportedUserRole ? ` (${getRoleDisplayLabel(r.reportedUserRole)})` : ''}</div>` : ''}
-            ${r.targetLabel ? `<div class="admin-pedagogical-box"><strong>Referencia:</strong> ${r.targetLabel}</div>` : ''}
-            <div class="admin-card-details">${r.description || 'Sin descripción adicional.'}</div>
-            ${r.contact ? `<div class="admin-card-meta-line"><strong>Contacto:</strong> ${r.contact}</div>` : ''}
+            ${r.reportedUserName ? `<div class="admin-card-meta-line"><strong>Implicado:</strong> ${escapeHtmlAttr(r.reportedUserName)}${r.reportedUserRole ? ` (${escapeHtmlAttr(getRoleDisplayLabel(r.reportedUserRole))})` : ''}</div>` : ''}
+            ${r.targetLabel ? `<div class="admin-pedagogical-box"><strong>Referencia:</strong> ${escapeHtmlAttr(r.targetLabel)}</div>` : ''}
+            <div class="admin-card-details">${escapeHtmlAttr(r.description || 'Sin descripción adicional.')}</div>
+            ${r.contact ? `<div class="admin-card-meta-line"><strong>Contacto:</strong> ${escapeHtmlAttr(r.contact)}</div>` : ''}
             <div class="moderation-action-buttons" style="margin-top:0.55rem;">
                 ${quickActions.join('')}
             </div>
@@ -4812,14 +4943,34 @@ function buildUserDirectoryCardHtml(u, options = {}) {
         `);
     }
 
-    if (showOwnerControls && isOwnerUser() && u.role !== 'owner' && !isSelf) {
-        const targetRole = u.role === 'moderator' ? 'user' : 'moderator';
-        actions.push(`
-            <button type="button" class="btn-mod-edit" onclick="changeUserRoleAction(${u.id}, '${targetRole}')">
-                <i data-lucide="${u.role === 'moderator' ? 'shield-off' : 'shield-plus'}"></i>
-                ${u.role === 'moderator' ? 'Quitar Moderador' : 'Hacer Moderador'}
-            </button>
-        `);
+    if (showOwnerControls && isOwnerUser() && !isSelf) {
+        if (u.role === 'owner') {
+            actions.push(`
+                <button type="button" class="btn-mod-hide" onclick="changeUserRoleAction(${u.id}, 'moderator')" title="Relevar a Moderador si existe otro Dueño activo">
+                    <i data-lucide="shield-off"></i> Quitar rol Dueño
+                </button>
+            `);
+        } else {
+            const targetRole = u.role === 'moderator' ? 'user' : 'moderator';
+            actions.push(`
+                <button type="button" class="btn-mod-edit" onclick="changeUserRoleAction(${u.id}, '${targetRole}')">
+                    <i data-lucide="${u.role === 'moderator' ? 'shield-off' : 'shield-plus'}"></i>
+                    ${u.role === 'moderator' ? 'Quitar Moderador' : 'Hacer Moderador'}
+                </button>
+            `);
+            if (!u.isBanned) {
+                actions.push(`
+                    <button type="button" class="btn-mod-approve" onclick="promoteOwnerAction(${u.id}, '${escapeHtmlAttr(u.displayName)}')" title="Nombrar también Propietario (Owner) con control total">
+                        <i data-lucide="crown"></i> Nombrar Dueño
+                    </button>
+                `);
+                actions.push(`
+                    <button type="button" class="btn-mod-reject" onclick="transferOwnershipAction(${u.id}, '${escapeHtmlAttr(u.displayName)}')" title="Ceder el rol de Dueño único y pasar tu cuenta a Moderador">
+                        <i data-lucide="arrow-right-left"></i> Transferir propiedad
+                    </button>
+                `);
+            }
+        }
     }
 
     const canToggleBan = !isSelf && u.role !== 'owner' && (isOwnerUser() || u.role === 'user');
@@ -4840,8 +4991,8 @@ function buildUserDirectoryCardHtml(u, options = {}) {
         <div class="admin-song-card admin-user-card ${u.isBanned ? 'is-banned' : ''}">
             <div class="admin-card-header">
                 <div class="admin-card-title-group">
-                    <h4 class="admin-card-title">${u.displayName} ${isSelf ? '<span class="self-tag">(Tú)</span>' : ''}</h4>
-                    <span class="admin-card-artist">@${u.username} &bull; ${u.profileType}</span>
+                    <h4 class="admin-card-title">${safeDisplayName} ${isSelf ? '<span class="self-tag">(Tú)</span>' : ''}</h4>
+                    <span class="admin-card-artist">@${escapeHtmlAttr(u.username)} &bull; ${escapeHtmlAttr(u.profileType)}</span>
                 </div>
                 <div class="admin-card-badges">
                     <span class="badge ${roleBadgeClass}">${roleLabel}</span>
@@ -4920,13 +5071,20 @@ window.toggleUserVerifyAction = async (userId, isVerified) => {
 
 window.changeUserRoleAction = async (userId, newRole) => {
     if (!isOwnerUser()) return;
+    const labelMap = {
+        moderator: 'Moderador',
+        user: 'Usuario estándar',
+        owner: 'Propietario (Owner)'
+    };
     const ok = await askConfirmation({
-        title: newRole === 'moderator' ? '¿Otorgar rol de Moderador?' : '¿Quitar permisos de Moderador?',
+        title: `¿Cambiar rol a ${labelMap[newRole] || newRole}?`,
         message: newRole === 'moderator'
-            ? 'Esta cuenta podrá moderar canciones, gestionar reportes comunitarios y suspender usuarios estándar.'
-            : 'Esta cuenta volverá a ser un Usuario estándar. El cambio quedará registrado en la Auditoría.',
-        confirmLabel: newRole === 'moderator' ? 'Confirmar ascenso' : 'Quitar Moderador',
-        variant: newRole === 'moderator' ? 'primary' : 'danger'
+            ? 'Esta cuenta podrá moderar canciones, Biblioteca, Foro y suspender usuarios estándar.'
+            : (newRole === 'owner'
+                ? 'Esta cuenta obtendrá control total del Atlas Musical (Panel del Owner, gestión de roles, auditoría y moderación).'
+                : 'Esta cuenta volverá a ser un Usuario estándar. El cambio quedará registrado en la Auditoría.'),
+        confirmLabel: 'Confirmar cambio',
+        variant: newRole === 'user' ? 'danger' : 'primary'
     });
     if (!ok.confirmed) return;
 
@@ -4941,6 +5099,37 @@ window.changeUserRoleAction = async (userId, newRole) => {
         if (currentActiveTab === 'admin' && currentAdminView === 'users') loadAndRenderAdminUsers();
     } else {
         showMapTopoBadge((res && res.error) || 'No se pudo cambiar el rol.', 3500);
+    }
+};
+
+window.promoteOwnerAction = async (userId, displayName) => {
+    await window.changeUserRoleAction(userId, 'owner');
+};
+
+window.transferOwnershipAction = async (userId, displayName) => {
+    if (!isOwnerUser()) return;
+    const ok = await askConfirmation({
+        title: `¿Transferir propiedad total a ${displayName}?`,
+        message: `${displayName} adquirirá control total como Propietario (Owner) del Atlas, y tu cuenta pasará automáticamente a Moderador para completar el traspaso de entrega.`,
+        confirmLabel: 'Transferir propiedad',
+        variant: 'danger'
+    });
+    if (!ok.confirmed) return;
+
+    const res = await apiRequest(`${API_BASE}/users/${userId}/transfer-owner`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ demoteSelfTo: 'moderator' })
+    });
+    if (res && res.success) {
+        if (currentUser) {
+            currentUser.role = res.demotedSelfTo || 'moderator';
+        }
+        applyRoleUI();
+        await syncWithBackend();
+        showMapTopoBadge(res.message || 'Propiedad transferida correctamente.', 4000);
+    } else {
+        showMapTopoBadge((res && res.error) || 'No se pudo transferir la propiedad.', 3500);
     }
 };
 
@@ -5023,7 +5212,7 @@ async function loadAndRenderOwnerModerators() {
 
     const q = (document.getElementById('owner-mod-search')?.value || '').trim();
     const statusFilter = (document.getElementById('owner-mod-status-filter')?.value || '').trim();
-    const params = new URLSearchParams({ role: 'moderator' });
+    const params = new URLSearchParams({ role: 'moderator,owner' });
     if (q) params.set('q', q);
 
     listEl.innerHTML = `<p style="text-align:center; color:var(--text-muted); padding:1.2rem 0;">Buscando moderadores...</p>`;
@@ -5285,7 +5474,7 @@ window.openModeratorAppealReport = function () {
 
 /* Modal de edición de contribuciones */
 
-window.openEditSongModal = function (songId) {
+window.openEditSongModal = function (songId, focusLyrics = false) {
     if (!isStaffUser()) return;
     const song = songsDatabase.find(s => s.id === songId);
     const modal = document.getElementById('edit-song-modal');
@@ -5318,6 +5507,13 @@ window.openEditSongModal = function (songId) {
     if (fb) fb.classList.add('hidden');
     modal.classList.remove('hidden');
     if (window.lucide) lucide.createIcons();
+    if (focusLyrics) {
+        const lyricsInput = document.getElementById('edit-song-lyrics');
+        if (lyricsInput) {
+            lyricsInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            setTimeout(() => lyricsInput.focus(), 60);
+        }
+    }
 };
 
 function initEditSongModal() {
@@ -5399,9 +5595,6 @@ function applyRoleUI() {
     const adminTooltip = document.getElementById('admin-rail-tooltip');
     const adminTitle = document.getElementById('admin-panel-title');
     const submitGate = document.getElementById('submit-auth-gate');
-    const railAuthBtn = document.getElementById('btn-open-auth');
-    const railRoleDot = document.getElementById('rail-role-dot');
-    const railAuthTooltip = document.getElementById('rail-auth-tooltip');
     const floatingAuthBtn = document.getElementById('floating-btn-auth');
     const floatingAuthText = document.getElementById('floating-auth-text');
 
@@ -5432,26 +5625,11 @@ function applyRoleUI() {
     }
     syncPanelStickyNav();
 
-    // Estado de sesión en barra lateral y botón flotante
-    const roleDotClass = currentUser
-        ? (currentUser.role === 'owner' ? 'dot-owner' : (currentUser.role === 'moderator' ? 'dot-mod' : 'dot-user'))
-        : '';
-
-    if (railRoleDot) {
-        railRoleDot.className = `rail-role-dot ${roleDotClass} ${currentUser ? '' : 'hidden'}`;
-    }
-    if (railAuthBtn) {
-        railAuthBtn.classList.toggle('is-logged-in', Boolean(currentUser));
-    }
+    // Estado de sesión en botón flotante de mapa
     const publicLabel = currentUser
         ? (typeof window.getPublicUserName === 'function' ? window.getPublicUserName(currentUser) : currentUser.displayName)
         : '';
 
-    if (railAuthTooltip) {
-        railAuthTooltip.textContent = currentUser
-            ? `${publicLabel} (${getRoleDisplayLabel(currentUser.role)})`
-            : _tr('nav_auth', 'Iniciar sesión / Cuenta');
-    }
     if (floatingAuthBtn) {
         floatingAuthBtn.classList.remove('role-owner', 'role-mod', 'role-user');
         if (currentUser) {
@@ -5464,17 +5642,90 @@ function applyRoleUI() {
             : _tr('floating_auth', 'Iniciar sesión');
     }
 
-    // Actualiza la vista de discusión si hay una canción abierta
+    // Actualiza la vista de discusión y de letra si hay una canción abierta
     const activeSong = getSelectedSongObject();
     if (activeSong || currentActiveTab === 'discussion') {
         renderDiscussionPanel(activeSong);
+    }
+    if (activeSong || currentActiveTab === 'translate') {
+        renderTranslatePanel(activeSong);
+    }
+    if (typeof window.refreshWelcomeAndWorkspaceLabels === 'function') {
+        window.refreshWelcomeAndWorkspaceLabels();
+    }
+    if (typeof window.getCurrentAppArea === 'function') {
+        const area = window.getCurrentAppArea();
+        if (area === 'library' && typeof window.loadLibraryWorkspace === 'function') window.loadLibraryWorkspace();
+        if (area === 'forum' && typeof window.loadForumWorkspace === 'function') window.loadForumWorkspace();
     }
 
     updatePendingBadge();
     if (window.lucide) lucide.createIcons();
 }
 
-function setAuthModalMode(mode) {
+window.getCurrentAuthUser = function () {
+    return currentUser;
+};
+
+let selectedLoginRole = 'user';
+let selectedRegisterRole = 'user';
+
+function setLoginRole(role = 'user') {
+    selectedLoginRole = ['user', 'moderator', 'owner'].includes(role) ? role : 'user';
+    document.querySelectorAll('#login-role-picker [data-login-role]').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-login-role') === selectedLoginRole);
+    });
+    const hints = {
+        user: 'Acceso estándar: explora, comenta y aporta canciones o documentos.',
+        moderator: 'Acceso curatorial: aprueba canciones, biblioteca y reportes.',
+        owner: 'Acceso de Dueño: gestión total de roles, administración y propiedad.'
+    };
+    const labels = { user: 'Usuario', moderator: 'Moderador', owner: 'Dueño' };
+    const hintEl = document.getElementById('login-role-hint');
+    const submitBtn = document.getElementById('btn-submit-login');
+    if (hintEl) hintEl.textContent = hints[selectedLoginRole];
+    if (submitBtn) submitBtn.innerHTML = `<i data-lucide="log-in"></i> Entrar como ${labels[selectedLoginRole]}`;
+    if (window.lucide) lucide.createIcons();
+}
+
+function setRegisterRole(role = 'user') {
+    selectedRegisterRole = ['user', 'moderator', 'owner'].includes(role) ? role : 'user';
+    document.querySelectorAll('#register-role-picker [data-register-role]').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-register-role') === selectedRegisterRole);
+    });
+    const codeGroup = document.getElementById('reg-role-code-group');
+    const codeInput = document.getElementById('reg-role-code');
+    const cfg = typeof window.getAtlasAuthConfig === 'function' ? window.getAtlasAuthConfig() : null;
+    const isProd = Boolean(cfg && cfg.appEnv === 'production');
+    const isCodeConfigured = Boolean(
+        cfg && (
+            (selectedRegisterRole === 'moderator' && cfg.modInviteConfigured) ||
+            (selectedRegisterRole === 'owner' && cfg.ownerInviteConfigured)
+        )
+    );
+    const requiresCode = selectedRegisterRole !== 'user' && (isProd || isCodeConfigured);
+
+    if (codeGroup) codeGroup.classList.toggle('hidden', selectedRegisterRole === 'user');
+    if (codeInput) codeInput.required = requiresCode;
+
+    const hints = {
+        user: 'Registro abierto para explorar, comentar y enviar aportes.',
+        moderator: requiresCode
+            ? 'Requiere el código institucional de Moderador configurado en .env.'
+            : 'Registro de Moderador (en servidor en producción requiere clave .env o ascenso del Dueño).',
+        owner: requiresCode
+            ? 'Requiere el código institucional de Dueño configurado en .env.'
+            : 'Registro de Dueño (en servidor en producción requiere clave .env).'
+    };
+    const labels = { user: 'Usuario', moderator: 'Moderador', owner: 'Dueño' };
+    const hintEl = document.getElementById('register-role-hint');
+    const submitBtn = document.getElementById('btn-submit-register');
+    if (hintEl) hintEl.textContent = hints[selectedRegisterRole];
+    if (submitBtn) submitBtn.innerHTML = `<i data-lucide="user-plus"></i> Crear Cuenta de ${labels[selectedRegisterRole]}`;
+    if (window.lucide) lucide.createIcons();
+}
+
+function setAuthModalMode(mode, role = null) {
     const loginForm = document.getElementById('auth-login-form');
     const regForm = document.getElementById('auth-register-form');
     document.querySelectorAll('.auth-mode-tab').forEach(tab => {
@@ -5482,6 +5733,11 @@ function setAuthModalMode(mode) {
     });
     if (loginForm) loginForm.classList.toggle('hidden', mode !== 'login');
     if (regForm) regForm.classList.toggle('hidden', mode !== 'register');
+    if (mode === 'register') {
+        setRegisterRole(role || selectedRegisterRole);
+    } else {
+        setLoginRole(role || selectedLoginRole);
+    }
     const errL = document.getElementById('auth-login-error');
     const errR = document.getElementById('auth-register-error');
     if (errL) errL.classList.add('hidden');
@@ -5499,10 +5755,10 @@ async function renderProfileModalView() {
     const roleClass = currentUser.role === 'owner' ? 'role-badge-owner' : (currentUser.role === 'moderator' ? 'role-badge-mod' : 'role-badge-user');
 
     summaryEl.innerHTML = `
-        <div class="profile-avatar ${roleClass}">${initials}</div>
+        <div class="profile-avatar ${roleClass}">${escapeHtmlAttr(initials)}</div>
         <div class="profile-meta">
-            <h4>${publicLabel}</h4>
-            <p>${currentUser.displayName} (@${currentUser.username}) &bull; ${currentUser.profileType}${currentUser.country ? ` &bull; ${currentUser.country}` : ''}</p>
+            <h4>${escapeHtmlAttr(publicLabel)}</h4>
+            <p>${escapeHtmlAttr(currentUser.displayName)} (@${escapeHtmlAttr(currentUser.username)}) &bull; ${escapeHtmlAttr(currentUser.profileType)}${currentUser.country ? ` &bull; ${escapeHtmlAttr(currentUser.country)}` : ''}</p>
             <div style="display:flex; gap:0.35rem; flex-wrap:wrap; align-items:center;">
                 <span class="badge ${roleClass}">${getRoleDisplayLabel(currentUser.role)}</span>
                 ${currentUser.isVerified ? '<span class="badge badge-verified"><i data-lucide="badge-check"></i> Verificado</span>' : ''}
@@ -5519,7 +5775,7 @@ async function renderProfileModalView() {
     const permLines = {
         user: 'Explorar, traducir, comentar (y borrar tus comentarios) y enviar nuevas contribuciones a moderación.',
         moderator: 'Todo lo de Usuario + aprobar, rechazar, editar u ocultar contribuciones en revisión, borrar comentarios, gestionar reportes y suspender usuarios estándar.',
-        owner: 'Autoridad máxima: todo lo de Moderador + otorgar/revocar permisos de Moderador, suspender o reactivar moderadores/usuarios y eliminar contribuciones permanentemente.'
+        owner: 'Autoridad máxima: todo lo de Moderador + nombrar o transferir propiedad (Owner), otorgar/revocar permisos de Moderador, suspender o reactivar cuentas y eliminar contribuciones permanentemente.'
     };
     if (permsEl) {
         permsEl.innerHTML = `<strong>Permisos activos:</strong> ${permLines[currentUser.role] || permLines.user}`;
@@ -5536,17 +5792,17 @@ async function renderProfileModalView() {
             mySongsEl.innerHTML = mine.map(s => `
                 <div class="profile-song-row">
                     <div>
-                        <strong>${s.title}</strong>
-                        <span>${s.artist}</span>
+                        <strong>${escapeHtmlAttr(s.title)}</strong>
+                        <span>${escapeHtmlAttr(s.artist)}</span>
                     </div>
-                    <span class="badge ${s.status === 'hidden' ? 'status-hidden' : s.status}">${mapEs[s.status] || s.status}</span>
+                    <span class="badge ${s.status === 'hidden' ? 'status-hidden' : s.status}">${mapEs[s.status] || escapeHtmlAttr(s.status)}</span>
                 </div>
             `).join('');
         }
     }
 }
 
-window.openAuthModal = function (mode = 'login') {
+window.openAuthModal = function (mode = 'login', role = null) {
     const modal = document.getElementById('auth-modal');
     const guestView = document.getElementById('auth-guest-view');
     const profileView = document.getElementById('auth-profile-view');
@@ -5565,7 +5821,7 @@ window.openAuthModal = function (mode = 'login') {
         if (profileView) profileView.classList.add('hidden');
         if (titleEl) titleEl.textContent = 'Acceso al Atlas Musical';
         if (subtitleEl) subtitleEl.textContent = 'Inicia sesión o regístrate para comentar, contribuir o moderar';
-        setAuthModalMode(mode);
+        setAuthModalMode(mode, role);
     }
 
     modal.classList.remove('hidden');
@@ -5581,9 +5837,15 @@ async function handleAuthSuccess(token, user) {
     authToken = token;
     currentUser = user;
     localStorage.setItem('atlas_auth_token', token);
+    if (window.AtlasPrefs) {
+        window.AtlasPrefs.update({ guestMode: false });
+    }
     closeAuthModal();
     applyRoleUI();
     await syncWithBackend();
+    if (typeof window.onWelcomeAuthCompleted === 'function') {
+        window.onWelcomeAuthCompleted();
+    }
     const pubLabel = typeof window.getPublicUserName === 'function' ? window.getPublicUserName(user) : user.displayName;
     showMapTopoBadge(`Sesión iniciada: ${pubLabel} (${getRoleDisplayLabel(user.role)})`, 3200);
 }
@@ -5601,21 +5863,6 @@ window.applyUpdatedUserProfile = async function (updatedUser) {
         selectSong(activeSong, false, false, { pushHistory: false });
     }
     if (window.lucide) lucide.createIcons();
-};
-
-window.quickDemoLogin = async function (username, password) {
-    const errEl = document.getElementById('auth-login-error');
-    const res = await apiRequest(`${API_BASE}/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password })
-    });
-    if (res && res.success && res.token && res.user) {
-        await handleAuthSuccess(res.token, res.user);
-    } else if (errEl) {
-        errEl.textContent = (res && res.error) || 'No se pudo iniciar sesión.';
-        errEl.classList.remove('hidden');
-    }
 };
 
 async function restoreAuthSession() {
@@ -5638,12 +5885,10 @@ function initAuthSystem() {
     const btnClose = document.getElementById('btn-close-auth-modal');
     const btnOk = document.getElementById('btn-close-profile-ok');
     const btnLogout = document.getElementById('btn-logout');
-    const railAuthBtn = document.getElementById('btn-open-auth');
     const floatingAuthBtn = document.getElementById('floating-btn-auth');
     const loginForm = document.getElementById('auth-login-form');
     const regForm = document.getElementById('auth-register-form');
 
-    if (railAuthBtn) railAuthBtn.addEventListener('click', () => openAuthModal('login'));
     if (floatingAuthBtn) floatingAuthBtn.addEventListener('click', () => openAuthModal('login'));
     if (btnClose) btnClose.addEventListener('click', closeAuthModal);
     if (btnOk) btnOk.addEventListener('click', closeAuthModal);
@@ -5657,6 +5902,23 @@ function initAuthSystem() {
     document.querySelectorAll('.auth-mode-tab').forEach(tab => {
         tab.addEventListener('click', () => setAuthModalMode(tab.getAttribute('data-auth-mode')));
     });
+
+    document.querySelectorAll('#login-role-picker [data-login-role]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            setLoginRole(btn.getAttribute('data-login-role') || 'user');
+            const userInput = document.getElementById('login-username');
+            if (userInput) userInput.focus();
+        });
+    });
+
+    document.querySelectorAll('#register-role-picker [data-register-role]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            setRegisterRole(btn.getAttribute('data-register-role') || 'user');
+        });
+    });
+
+    setLoginRole('user');
+    setRegisterRole('user');
 
     if (loginForm) {
         loginForm.addEventListener('submit', async (e) => {
@@ -5689,18 +5951,30 @@ function initAuthSystem() {
             if (errEl) errEl.classList.add('hidden');
             const displayName = document.getElementById('reg-display-name').value.trim();
             const username = document.getElementById('reg-username').value.trim();
+            const email = document.getElementById('reg-email') ? document.getElementById('reg-email').value.trim() : '';
             const profileType = document.getElementById('reg-profile-type').value;
             const country = document.getElementById('reg-country') ? document.getElementById('reg-country').value.trim() : '';
+            const roleCode = document.getElementById('reg-role-code') ? document.getElementById('reg-role-code').value.trim() : '';
             const password = document.getElementById('reg-password').value;
 
             const res = await apiRequest(`${API_BASE}/auth/register`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ displayName, username, profileType, country, password })
+                body: JSON.stringify({
+                    displayName,
+                    username,
+                    email,
+                    profileType,
+                    country,
+                    role: selectedRegisterRole,
+                    roleCode,
+                    password
+                })
             });
 
             if (res && res.success && res.token && res.user) {
                 regForm.reset();
+                setRegisterRole('user');
                 await handleAuthSuccess(res.token, res.user);
             } else if (errEl) {
                 errEl.textContent = (res && res.error) || 'No se pudo completar el registro.';
@@ -6081,7 +6355,7 @@ function buildHistoryDiffBlockHtml(log) {
         blocks.push(`
             <div class="history-snippet history-snippet-neutral">
                 <span class="snippet-label">Texto del comentario</span>
-                <p>${log.after.content}</p>
+                <p>${escapeHtmlAttr(log.after.content)}</p>
             </div>
         `);
     } else if (log.actionType === 'comment_edit') {
@@ -6092,7 +6366,7 @@ function buildHistoryDiffBlockHtml(log) {
             blocks.push(`
                 <div class="history-snippet history-snippet-before">
                     <span class="snippet-label">Comentario original</span>
-                    <p>${orig}</p>
+                    <p>${escapeHtmlAttr(orig)}</p>
                 </div>
             `);
         }
@@ -6100,7 +6374,7 @@ function buildHistoryDiffBlockHtml(log) {
             blocks.push(`
                 <div class="history-snippet history-snippet-before">
                     <span class="snippet-label">Versión anterior</span>
-                    <p>${prev}</p>
+                    <p>${escapeHtmlAttr(prev)}</p>
                 </div>
             `);
         }
@@ -6108,7 +6382,7 @@ function buildHistoryDiffBlockHtml(log) {
             blocks.push(`
                 <div class="history-snippet history-snippet-after">
                     <span class="snippet-label">Comentario modificado</span>
-                    <p>${next}</p>
+                    <p>${escapeHtmlAttr(next)}</p>
                 </div>
             `);
         }
@@ -6117,7 +6391,7 @@ function buildHistoryDiffBlockHtml(log) {
             blocks.push(`
                 <div class="history-snippet history-snippet-neutral">
                     <span class="snippet-label">Comentario original</span>
-                    <p>${log.before.originalContent}</p>
+                    <p>${escapeHtmlAttr(log.before.originalContent)}</p>
                 </div>
             `);
         }
@@ -6125,7 +6399,7 @@ function buildHistoryDiffBlockHtml(log) {
             blocks.push(`
                 <div class="history-snippet history-snippet-deleted">
                     <span class="snippet-label">Comentario eliminado</span>
-                    <p>${log.before.content}</p>
+                    <p>${escapeHtmlAttr(log.before.content)}</p>
                 </div>
             `);
         }
@@ -6133,35 +6407,35 @@ function buildHistoryDiffBlockHtml(log) {
         blocks.push(`
             <div class="history-snippet history-snippet-neutral">
                 <span class="snippet-label">Cambio de estado</span>
-                <p><strong>${log.before.status}</strong> &rarr; <strong>${log.after.status}</strong>${log.after.note ? ` &bull; Nota: ${log.after.note}` : ''}</p>
+                <p><strong>${escapeHtmlAttr(log.before.status)}</strong> &rarr; <strong>${escapeHtmlAttr(log.after.status)}</strong>${log.after.note ? ` &bull; Nota: ${escapeHtmlAttr(log.after.note)}` : ''}</p>
             </div>
         `);
     } else if (log.actionType === 'song_delete' && log.before) {
         blocks.push(`
             <div class="history-snippet history-snippet-deleted">
                 <span class="snippet-label">Contribución eliminada</span>
-                <p><strong>${log.before.title || ''}</strong> (${log.before.artist || ''}) — Estado previo: ${log.before.status || '—'}</p>
+                <p><strong>${escapeHtmlAttr(log.before.title || '')}</strong> (${escapeHtmlAttr(log.before.artist || '')}) — Estado previo: ${escapeHtmlAttr(log.before.status || '—')}</p>
             </div>
         `);
     } else if (log.actionType === 'song_create' && log.after) {
         blocks.push(`
             <div class="history-snippet history-snippet-neutral">
                 <span class="snippet-label">Aporte enviado</span>
-                <p><strong>${log.after.title || ''}</strong> (${log.after.artist || ''})${log.after.locality ? ` &bull; ${log.after.locality}` : ''}</p>
+                <p><strong>${escapeHtmlAttr(log.after.title || '')}</strong> (${escapeHtmlAttr(log.after.artist || '')})${log.after.locality ? ` &bull; ${escapeHtmlAttr(log.after.locality)}` : ''}</p>
             </div>
         `);
     } else if ((log.category === 'report_made' || log.category === 'report_received') && log.after) {
         blocks.push(`
             <div class="history-snippet history-snippet-deleted">
-                <span class="snippet-label">${log.after.issueType || 'Motivo'}</span>
-                <p>${log.after.description || log.targetLabel || ''}</p>
+                <span class="snippet-label">${escapeHtmlAttr(log.after.issueType || 'Motivo')}</span>
+                <p>${escapeHtmlAttr(log.after.description || log.targetLabel || '')}</p>
             </div>
         `);
     } else if (log.actionType === 'user_ban' && log.after) {
         blocks.push(`
             <div class="history-snippet history-snippet-neutral">
                 <span class="snippet-label">Estado de cuenta</span>
-                <p>${log.after.isBanned ? 'Suspendida' : 'Reactivada'}${log.after.banReason ? ` &bull; Motivo: ${log.after.banReason}` : ''}</p>
+                <p>${log.after.isBanned ? 'Suspendida' : 'Reactivada'}${log.after.banReason ? ` &bull; Motivo: ${escapeHtmlAttr(log.after.banReason)}` : ''}</p>
             </div>
         `);
     } else if (log.actionType === 'user_role' && log.before && log.after) {
@@ -6216,7 +6490,7 @@ async function loadAndRenderActivityHistory() {
 
         let revertAreaHtml = '';
         if (log.isReverted) {
-            revertAreaHtml = `<div class="history-reverted-banner"><i data-lucide="rotate-ccw"></i> Revertido por ${log.revertedByName} el ${formatFullDateTime(log.revertedAt)}</div>`;
+            revertAreaHtml = `<div class="history-reverted-banner"><i data-lucide="rotate-ccw"></i> Revertido por ${escapeHtmlAttr(log.revertedByName)} el ${formatFullDateTime(log.revertedAt)}</div>`;
         } else if (canRevert) {
             revertAreaHtml = `
                 <div class="history-card-actions">
@@ -6241,10 +6515,10 @@ async function loadAndRenderActivityHistory() {
                         <i data-lucide="clock"></i> ${formatFullDateTime(log.createdAt)}
                     </span>
                 </div>
-                <div class="history-entry-summary">${log.summary}</div>
+                <div class="history-entry-summary">${escapeHtmlAttr(log.summary)}</div>
                 <div class="history-entry-actors">
-                    <span><strong>Acción por:</strong> ${log.actorName}${log.actorRole ? ` (${getRoleDisplayLabel(log.actorRole)})` : ''}</span>
-                    ${log.targetLabel ? `<span>&bull; <strong>Ref:</strong> ${log.targetLabel}</span>` : ''}
+                    <span><strong>Acción por:</strong> ${escapeHtmlAttr(log.actorName)}${log.actorRole ? ` (${escapeHtmlAttr(getRoleDisplayLabel(log.actorRole))})` : ''}</span>
+                    ${log.targetLabel ? `<span>&bull; <strong>Ref:</strong> ${escapeHtmlAttr(log.targetLabel)}</span>` : ''}
                 </div>
                 ${buildHistoryDiffBlockHtml(log)}
                 ${revertAreaHtml}
@@ -6704,13 +6978,17 @@ function initTimelineFeature() {
             popover.style.left = '';
             popover.style.top = '';
             popover.style.width = '';
+            popover.style.maxWidth = '';
             return;
         }
         const mapArea = document.querySelector('.main-map-area');
         const boundsRect = mapArea ? mapArea.getBoundingClientRect() : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight, width: window.innerWidth };
-        const minW = 330;
-        const maxW = Math.min(780, Math.max(minW, Math.round(boundsRect.width - 36)));
+        const availRight = Math.max(240, Math.round(boundsRect.width - 82));
+        const hasMoved = (timelineState.posX !== null && timelineState.posY !== null);
+        const maxW = Math.min(780, hasMoved ? Math.max(264, Math.round(boundsRect.width - 36)) : availRight);
+        const minW = Math.min(330, maxW);
 
+        popover.style.maxWidth = `${maxW}px`;
         if (timelineState.width !== null) {
             timelineState.width = Math.max(minW, Math.min(maxW, Math.round(timelineState.width)));
             popover.style.width = `${timelineState.width}px`;
@@ -6718,7 +6996,6 @@ function initTimelineFeature() {
             popover.style.width = '';
         }
 
-        const hasMoved = (timelineState.posX !== null && timelineState.posY !== null);
         popover.classList.toggle('is-moved', hasMoved);
         if (hasMoved) {
             const boxRect = popover.getBoundingClientRect();
@@ -6988,6 +7265,19 @@ function initTimelineFeature() {
             const isOpen = !modeMenu.classList.contains('hidden');
             modeMenu.classList.toggle('hidden', isOpen);
             modeTrigger.setAttribute('aria-expanded', !isOpen ? 'true' : 'false');
+            if (!isOpen) {
+                modeMenu.classList.remove('align-right');
+                const trigRect = modeTrigger.getBoundingClientRect();
+                const menuWidth = modeMenu.offsetWidth || 200;
+                const popRect = popover.getBoundingClientRect();
+                const rightLimit = Math.min(popRect.right, window.innerWidth - 12);
+                const leftLimit = Math.max(popRect.left, 12);
+                const overflowsRight = trigRect.left + menuWidth > rightLimit;
+                const fitsAlignedRight = trigRect.right - menuWidth >= leftLimit;
+                if (overflowsRight && fitsAlignedRight) {
+                    modeMenu.classList.add('align-right');
+                }
+            }
         });
 
         modeMenu.querySelectorAll('.timeline-mode-option').forEach(opt => {
@@ -7049,6 +7339,21 @@ function initTimelineFeature() {
             }, 500);
         });
     }
+
+    const mapAreaNode = document.querySelector('.main-map-area');
+    if (mapAreaNode && typeof ResizeObserver === 'function') {
+        const ro = new ResizeObserver(() => {
+            if (!popover.classList.contains('hidden')) {
+                clampTimelineBoxToViewport();
+            }
+        });
+        ro.observe(mapAreaNode);
+    }
+    window.addEventListener('resize', () => {
+        if (!popover.classList.contains('hidden')) {
+            clampTimelineBoxToViewport();
+        }
+    });
 }
 
 /* Arranque de la Aplicación */
@@ -7094,6 +7399,10 @@ async function startApp() {
         window.applyUiTranslations();
     }
     applyActiveSearchFilters({ fitOverview: false });
+
+    if (typeof window.initWelcomeAndWorkspaceUI === 'function') {
+        window.initWelcomeAndWorkspaceUI();
+    }
 }
 
 if (document.readyState === 'loading') {

@@ -1,70 +1,54 @@
-# Atlas Musical Geográfico
+# Atlas Musical Geográfico (`v2.0.0`)
 
-Plataforma interactiva de geografía musical mundial para explorar relaciones entre canciones, territorios, temporalidad y contexto cultural.
+Plataforma web interactiva de geografía musical para explorar canciones geolocalizadas, consultar e investigar fuentes bibliográficas y debatir en comunidad.
+
+**Versión SemVer:** `v2.0.0` (arquitectura modular Opción B, taxonomía relacional de 5 ejes, Biblioteca, Foro, roles con códigos institucionales y notificaciones internas gratuitas).
 
 ---
 
 ## Capacidades Principales
 
-- **Mapa interactivo Leaflet (sin API keys de pago):**
-  - **Mapa Político:** cartografía base OpenStreetMap con fronteras nacionales (`countries.json`) y límite horizontal sin repetición infinita.
-  - **Mapa Físico (Relieve):** curvas de nivel, altimetría y geomorfología (OpenTopoMap).
-- **Línea de tiempo musical interactiva:**
-  - Control flotante arrastrable, redimensionable y fijable (`pin`) con soporte para tema Oscuro, Claro y Alto Contraste.
-  - Modos de año puntual, acumulación progresiva o rango de dos puntas (**Abarcar período**), reproduciendo automáticamente la evolución cronológica.
-  - Diferenciación visual y leyenda por **Lanzada en**, **Referencia el año** o **Ambas**, integrada con los filtros activos.
+- **Pantalla de bienvenida y preferencias en JSON local:**
+  - Selección inicial de idioma (8 idiomas), tema (*Oscuro*, *Claro*, *Alto Contraste*), escala tipográfica (`100%`, `112%`, `125%`) y modo de entrada (**Cuenta / Google Sign-In / Invitado**).
+  - Pop-up de consentimiento para recordar o usar temporalmente las preferencias en formato JSON (`atlas_user_preferences_v1`), con opciones de exportar e importar `.json`.
+- **Navegación modular en 3 espacios (`Opción B`):**
+  - **Mapa Musical:** cartografía Leaflet (**Político** con fronteras `countries.json` y **Físico / Relieve** OpenTopoMap, sin API keys de pago), línea de tiempo interactiva, filtros multi-eje, consulta externa de letras y menú lateral minimalista con tooltips sin desplazamiento automático.
+  - **Biblioteca de Investigaciones:** repositorio curado con carga validada de **PDF e imágenes** (`.pdf`, `.png`, `.jpg`, `.jpeg`, `.webp` por firma binaria real y límite configurable en `UPLOADS_DIR`) o enlaces externos, sujeta a revisión en Moderación.
+  - **Foro de Discusión:** hilos por categoría con respuestas, **fijado personal** según el interés de cada usuario (cuenta o invitado) e insignia **Popular** calculada automáticamente según interacción (`Apoyos` y respuestas).
 - **Taxonomía relacional de 5 ejes y sugeridor ML local:**
-  - Catálogo cerrado multilingüe (8 idiomas: ES, EN, ZH, HI, FR, AR, PT, RU) con ejes de relación territorial, mirada temporal, escala geográfica, contraste vivido privado, paisaje de interiorización y temáticas.
-  - Sugeridor automático local basado en TF-IDF y similitud coseno en `services/tag_suggester.py` (sin llamadas externas de pago).
-  - Curaduría de etiquetas y revisión de candidatos emergentes exclusiva para `moderator` y `owner`.
-- **Contribuciones multigeométricas y moderación:**
-  - Marcado espacial de **Punto**, **Línea** o **Área/Polígono** con vértices arrastrables y control de deshacer/cancelar envío.
-  - Moderación de canciones, reportes, gestión de usuarios/moderadores y auditoría de ediciones.
-- **Accesibilidad, internacionalización y cuentas:**
-  - Traducción completa de la interfaz y taxonomía en 8 idiomas (`js/i18n.js`).
-  - Temas visuales (Oscuro, Claro, Alto Contraste), escalado tipográfico (`100%`, `112%`, `125%`), reducción de animaciones y bloqueo de expansión automática del menú lateral.
-  - Edición de perfil (`country`, `profileType`, insignia de contribuyente, preferencia de nombre visible vs. `@usuario`) y soporte opcional de Google Sign-In mediante `GOOGLE_CLIENT_ID`.
+  - Catálogo cerrado multilingüe (`services/taxonomy.py`, `services/taxonomy_i18n.py`) + sugeridor local TF-IDF/coseno (`services/tag_suggester.py`) en 8 idiomas.
+- **Notificaciones 100 % gratuitas:** campana persistente en la barra superior (SQLite) para aportes moderados, comentarios en canciones, respuestas en el Foro, reportes y cambios de rol, con canal `SMTP` opcional en `.env` (`services/notifications.py`).
+- **Control de roles y entrega institucional:**
+  - Jerarquía `user` / `moderator` / `owner` con auditoría reversible, reporte confidencial, **Nombrar Dueño** y **Transferir propiedad** para ceder el control total al docente responsable.
 
 ---
 
 ## Arquitectura del Proyecto
 
-### Backend (Python 3 + SQLite)
-- **`server.py`**: Servidor HTTP RESTful nativo, autenticación por sesión, RBAC (`user`, `moderator`, `owner`), endpoints de canciones, geometrías, comentarios, reportes, taxonomía y perfil.
-- **`services/`**:
-  - `taxonomy.py` y `taxonomy_i18n.py`: esquema relacional de 5 ejes, códigos ISO y traducciones en 8 idiomas.
-  - `tag_suggester.py`: motor local TF-IDF / coseno para sugerir etiquetas cerradas.
-  - `seed_songs_catalog.py`: catálogo inicial curado de canciones geolocalizadas.
-- **`database.db`**: Base SQLite persistente (se crea o migra automáticamente al iniciar `server.py`).
-
-### Frontend (HTML / CSS / JavaScript vanilla + Leaflet)
-- **`index.html`**: Estructura accesible con barra lateral anclable/colapsable, paneles modulares y modales.
-- **`styles.css`**: Sistema de diseño responsivo con temas Oscuro, Claro y Alto Contraste.
-- **`app.js`**: Controlador principal del mapa Leaflet, búsqueda, filtros, línea de tiempo, contribuciones y moderación.
-- **`js/`**:
-  - `i18n.js`: diccionario multilingüe en 8 idiomas y traductor de la interfaz.
-  - `taxonomy_ui.js`: controles de los 5 ejes, sugeridor ML local y curaduría de etiquetas.
-  - `preferences_and_profile_ui.js`: temas visuales, accesibilidad, perfil e integración Google Auth.
+- **Backend (Python 3.11+ librería estándar + SQLite WAL):**
+  - `server.py`: servidor HTTP RESTful (`ThreadingTCPServer`), lista blanca estricta de estáticos públicos (protege `database.db`, `.env` y código fuente), sesiones, RBAC y rutas de canciones, Biblioteca, Foro y Notificaciones.
+  - `services/`: `taxonomy.py`, `taxonomy_i18n.py`, `tag_suggester.py`, `seed_songs_catalog.py`, `community_workspace.py` y `notifications.py`.
+- **Frontend (HTML / CSS / JS + Leaflet):**
+  - `index.html`, `styles.css`, `app.js` y `js/` (`i18n.js`, `taxonomy_ui.js`, `preferences_and_profile_ui.js`, `workspace_ui.js`, `library_forum_ui.js`).
 
 ---
 
-## Cómo Ejecutar Localmente
+## Ejecución Local
 
-1. *(Opcional)* Copia `.env.example` a `.env` y ajusta `PORT`, `DB_PATH` o `GOOGLE_CLIENT_ID` si lo necesitas (nunca subas `.env` a Git).
-2. En la raíz del proyecto ejecuta:
-   ```powershell
-   python -u server.py
-   ```
-3. Abre en tu navegador:
-   ```
-   http://localhost:8000
-   ```
-   Endpoint de salud del servidor: `http://localhost:8000/api/health`.
+```powershell
+python -u server.py
+```
 
-## Pruebas Automatizadas y Documentación
+Abrir `http://localhost:8000` (estado del servidor en `http://localhost:8000/api/health`).
 
-- **Ejecutar la suite de pruebas** (sobre bases SQLite temporales aisladas):
-  ```powershell
-  python -m unittest discover -s tests -v
-  ```
-- **Documentación de ingeniería:** ver `docs/TRAZABILIDAD_Y_ALCANCE.md` y `docs/AI_LOG.md`.
+## Pruebas Automatizadas
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+## Despliegue en Servidor Universitario
+
+El proyecto incluye paquete completo para producción en **Docker** (`Dockerfile`, `docker-compose.yml`, `.dockerignore`) y **Linux nativo** (`deploy/nginx-atlas.conf`, `deploy/atlas-musical.service`), junto con variables de endurecimiento en `.env.example` (`APP_ENV=production`, `ENABLE_DEMO_AUTH=false`, `ENABLE_DEFAULT_DEMO_SEED=false`, `SEED_OWNER_*`, `MOD_INVITE_CODE`, `OWNER_INVITE_CODE`).
+
+Consulta la guía de despliegue en [docs/DESPLIEGUE_SERVIDOR.md](docs/DESPLIEGUE_SERVIDOR.md), la arquitectura y patrones SOLID en [docs/ARQUITECTURA_Y_DISENO.md](docs/ARQUITECTURA_Y_DISENO.md), la matriz de requisitos en [docs/TRAZABILIDAD_Y_ALCANCE.md](docs/TRAZABILIDAD_Y_ALCANCE.md) y el registro de IA en [docs/AI_LOG.md](docs/AI_LOG.md).

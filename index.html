@@ -12,13 +12,76 @@
 
     <link rel="stylesheet" href="leaflet/leaflet.css" />
 
-    <link rel="stylesheet" href="styles.css?v=20261211-clean-opt">
+    <link rel="stylesheet" href="styles.css?v=20261213-forum-song-bridge">
 
     <script src="https://unpkg.com/lucide@latest"></script>
 </head>
 
 <body>
-    <div class="app-container">
+    <div class="app-shell">
+        <!-- Barra superior Opción B: cambio rápido entre Mapa, Biblioteca y Foro -->
+        <header class="app-topbar" id="app-topbar">
+            <div class="topbar-left">
+                <button type="button" class="topbar-brand-btn" id="btn-open-welcome" title="Pantalla de inicio y preferencias">
+                    <i data-lucide="compass"></i>
+                    <span data-i18n="brand_name">Atlas Musical</span>
+                    <span class="topbar-welcome-pill" data-i18n="topbar_welcome_btn">Inicio</span>
+                </button>
+            </div>
+
+            <nav class="topbar-area-tabs" aria-label="Áreas de la plataforma">
+                <button type="button" class="topbar-area-tab active" id="topbar-btn-map" data-area="map" aria-current="page">
+                    <i data-lucide="map"></i>
+                    <span data-i18n="area_map">Mapa Musical</span>
+                </button>
+                <button type="button" class="topbar-area-tab" id="topbar-btn-library" data-area="library" aria-current="false">
+                    <i data-lucide="book-open"></i>
+                    <span data-i18n="area_library">Biblioteca</span>
+                </button>
+                <button type="button" class="topbar-area-tab" id="topbar-btn-forum" data-area="forum" aria-current="false">
+                    <i data-lucide="messages-square"></i>
+                    <span data-i18n="area_forum">Foro</span>
+                </button>
+            </nav>
+
+            <div class="topbar-right">
+                <select id="topbar-lang-selector" class="ui-lang-select topbar-lang-select" aria-label="Idioma de la interfaz">
+                    <option value="es">ES · Español</option>
+                    <option value="en">EN · English</option>
+                    <option value="zh">ZH · 中文</option>
+                    <option value="hi">HI · हिन्दी</option>
+                    <option value="fr">FR · Français</option>
+                    <option value="ar">AR · العربية</option>
+                    <option value="pt">PT · Português</option>
+                    <option value="ru">RU · Русский</option>
+                </select>
+                <button type="button" class="topbar-action-btn" id="topbar-btn-a11y" data-i18n-title="nav_a11y" title="Tema y accesibilidad">
+                    <i data-lucide="sliders-horizontal"></i>
+                </button>
+                <div class="topbar-notif-wrap hidden" id="topbar-notif-wrap">
+                    <button type="button" class="topbar-action-btn topbar-notif-btn" id="topbar-btn-notif" title="Notificaciones" aria-haspopup="true" aria-expanded="false">
+                        <i data-lucide="bell"></i>
+                        <span class="topbar-notif-badge hidden" id="topbar-notif-badge">0</span>
+                    </button>
+                    <div class="topbar-notif-popover hidden" id="topbar-notif-popover" role="dialog" aria-label="Notificaciones">
+                        <div class="notif-popover-header">
+                            <strong>Notificaciones</strong>
+                            <button type="button" class="notif-read-all-btn" id="btn-notif-read-all">Marcar leídas</button>
+                        </div>
+                        <div class="notif-popover-list" id="topbar-notif-list"></div>
+                        <div class="notif-popover-footer" id="topbar-notif-footer">
+                            Notificaciones locales activas (sin costo externo).
+                        </div>
+                    </div>
+                </div>
+                <button type="button" class="topbar-action-btn topbar-auth-pill" id="topbar-btn-auth" title="Cuenta y permisos">
+                    <i data-lucide="user"></i>
+                    <span id="topbar-auth-text" data-i18n="floating_auth">Iniciar sesión</span>
+                </button>
+            </div>
+        </header>
+
+        <div class="app-container">
 
         <aside class="sidebar-dual" id="sidebar-dual">
 
@@ -84,28 +147,28 @@
                 </div>
 
                 <div class="rail-footer">
-                    <button class="rail-btn" id="btn-open-accessibility" title="Tema visual y accesibilidad" aria-label="Tema visual y accesibilidad">
-                        <i data-lucide="sliders-horizontal"></i>
-                        <span class="rail-tooltip" data-i18n="nav_a11y">Tema y accesibilidad</span>
-                    </button>
-                    <button class="rail-btn rail-auth-btn" id="btn-open-auth" title="Cuenta e inicio de sesión" aria-label="Cuenta e inicio de sesión">
-                        <i data-lucide="user" id="rail-auth-icon"></i>
-                        <span class="rail-role-dot hidden" id="rail-role-dot"></span>
-                        <span class="rail-tooltip" id="rail-auth-tooltip" data-i18n="nav_auth">Iniciar sesión / Cuenta</span>
-                    </button>
-                    <button class="rail-btn" id="btn-toggle-dock" title="Mover menú a la derecha">
-                        <i data-lucide="arrow-left-right" id="toggle-dock-icon"></i>
-                        <span class="rail-tooltip" id="dock-tooltip" data-i18n="nav_dock">Mover a la derecha</span>
-                    </button>
-                    <button class="rail-btn" id="btn-toggle-expand" title="Expandir ancho">
-                        <i data-lucide="maximize-2" id="toggle-expand-icon"></i>
-                        <span class="rail-tooltip" id="expand-tooltip" data-i18n="nav_expand">Expandir ancho</span>
-                    </button>
-                    <button class="rail-btn" id="btn-lock-rail" title="Bloquear menú lateral (desactivar hover)" aria-label="Bloquear menú lateral" aria-pressed="false">
-                        <i data-lucide="unlock" id="lock-rail-icon"></i>
-                        <span class="rail-tooltip" id="lock-rail-tooltip" data-i18n="nav_lock_rail">Bloquear menú lateral</span>
-                    </button>
-                    <button class="rail-btn" id="btn-toggle-sidebar" title="Ocultar / Mostrar menú lateral">
+                    <div class="rail-view-anchor" id="rail-view-anchor">
+                        <button type="button" class="rail-btn" id="btn-rail-view-menu" title="Vista del menú" aria-expanded="false" aria-controls="rail-view-popover">
+                            <i data-lucide="layout-panel-left"></i>
+                            <span class="rail-tooltip" data-i18n="nav_view_menu">Vista del menú</span>
+                        </button>
+                        <div class="rail-view-popover hidden" id="rail-view-popover" role="menu">
+                            <div class="rail-view-popover-title" data-i18n="nav_view_menu">Vista del menú</div>
+                            <button type="button" class="rail-view-option" id="btn-toggle-dock">
+                                <i data-lucide="arrow-left-right" id="toggle-dock-icon"></i>
+                                <span id="dock-option-label" data-i18n="nav_dock">Mover a la derecha</span>
+                            </button>
+                            <button type="button" class="rail-view-option" id="btn-toggle-expand">
+                                <i data-lucide="maximize-2" id="toggle-expand-icon"></i>
+                                <span id="expand-option-label" data-i18n="nav_expand">Expandir ancho</span>
+                            </button>
+                            <button type="button" class="rail-view-option" id="btn-toggle-rail-labels" aria-pressed="false">
+                                <i data-lucide="chevrons-right" id="rail-labels-icon"></i>
+                                <span id="rail-labels-option-text" data-i18n="nav_rail_labels_show">Expandir nombres</span>
+                            </button>
+                        </div>
+                    </div>
+                    <button type="button" class="rail-btn" id="btn-toggle-sidebar" title="Ocultar / Mostrar menú lateral">
                         <i data-lucide="panel-left-close" id="toggle-sidebar-icon"></i>
                         <span class="rail-tooltip" id="collapse-tooltip" data-i18n="nav_collapse">Alternar menú</span>
                     </button>
@@ -980,23 +1043,11 @@
             </div>
         </aside>
 
-        <main class="main-map-area">
+        <main class="main-map-area" id="area-map-stage">
             <div id="map-container"></div>
 
             <!-- Controles flotantes del mapa -->
             <div class="map-floating-controls">
-                <button class="floating-map-btn floating-auth-btn" id="floating-btn-auth" title="Cuenta y permisos de usuario">
-                    <i data-lucide="user"></i>
-                    <span class="floating-btn-label" id="floating-auth-text" data-i18n="floating_auth">Iniciar sesión</span>
-                </button>
-                <button class="floating-map-btn" id="floating-btn-political" title="Cambiar a Mapa Político (fronteras y países)" aria-label="Mapa Político">
-                    <i data-lucide="globe-2"></i>
-                    <span class="floating-btn-label" id="floating-political-text" data-i18n="floating_political">Mapa Político</span>
-                </button>
-                <button class="floating-map-btn active" id="floating-btn-topo" title="Alternar Mapa Físico y Relieve Topográfico" aria-label="Mapa Físico y Relieve">
-                    <i data-lucide="mountain-snow"></i>
-                    <span class="floating-btn-label" id="floating-topo-text" data-i18n="floating_terrain">Físico / Relieve</span>
-                </button>
                 <div class="timeline-floating-anchor" id="timeline-floating-anchor">
                     <button class="floating-map-btn" id="floating-btn-timeline" title="Línea de tiempo musical" aria-label="Abrir línea de tiempo" aria-expanded="false">
                         <i data-lucide="history"></i>
@@ -1100,6 +1151,18 @@
                         <div class="timeline-resize-handle" id="timeline-resize-handle" title="Arrastra para ajustar el tamaño" data-i18n-title="timeline_resize_title" aria-label="Ajustar tamaño de la línea de tiempo"></div>
                     </section>
                 </div>
+                <button class="floating-map-btn" id="floating-btn-political" title="Cambiar a Mapa Político (fronteras y países)" aria-label="Mapa Político">
+                    <i data-lucide="globe-2"></i>
+                    <span class="floating-btn-label" id="floating-political-text" data-i18n="floating_political">Mapa Político</span>
+                </button>
+                <button class="floating-map-btn active" id="floating-btn-topo" title="Alternar Mapa Físico y Relieve Topográfico" aria-label="Mapa Físico y Relieve">
+                    <i data-lucide="mountain-snow"></i>
+                    <span class="floating-btn-label" id="floating-topo-text" data-i18n="floating_terrain">Físico / Relieve</span>
+                </button>
+                <button class="floating-map-btn floating-auth-btn" id="floating-btn-auth" title="Cuenta y permisos de usuario">
+                    <i data-lucide="user"></i>
+                    <span class="floating-btn-label" id="floating-auth-text" data-i18n="floating_auth">Iniciar sesión</span>
+                </button>
             </div>
 
             <!-- Botones de esquina: accesibilidad y ayuda -->
@@ -1119,6 +1182,212 @@
                 <span id="map-topo-badge-text">Relieve Topográfico Activo</span>
             </div>
         </main>
+
+        <!-- Área pantalla completa: Biblioteca de Investigaciones -->
+        <section class="workspace-area hidden" id="area-library" aria-label="Biblioteca de Investigaciones">
+            <div id="library-workspace-root" class="workspace-inner">
+                <div class="workspace-loading-note">Cargando Biblioteca de Investigaciones...</div>
+            </div>
+        </section>
+
+        <!-- Área pantalla completa: Foro de Discusión -->
+        <section class="workspace-area hidden" id="area-forum" aria-label="Foro de Discusión">
+            <div id="forum-workspace-root" class="workspace-inner">
+                <div class="workspace-loading-note">Cargando Foro de Discusión...</div>
+            </div>
+        </section>
+    </div>
+    </div>
+
+    <!-- Pantalla inicial de bienvenida (Idioma, Accesibilidad, Acceso y Selector de Sección) -->
+    <div class="welcome-gate hidden" id="welcome-gate" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
+        <div class="welcome-card">
+            <div class="welcome-header">
+                <div class="welcome-brand-mark" aria-hidden="true">
+                    <i data-lucide="globe-2"></i>
+                </div>
+                <div>
+                    <h1 id="welcome-title" data-i18n="welcome_title">Atlas Musical Geográfico</h1>
+                    <p id="welcome-subtitle" data-i18n="welcome_subtitle">Configura tu idioma, apariencia visual y modo de ingreso antes de comenzar.</p>
+                </div>
+            </div>
+
+            <!-- Paso 1: Idioma, accesibilidad y modo de ingreso -->
+            <div id="welcome-step-setup" class="welcome-step">
+                <div class="welcome-grid">
+                    <div class="welcome-panel-box">
+                        <label class="welcome-block-label" for="welcome-lang-select" data-i18n="welcome_lang_label">Idioma de la plataforma</label>
+                        <select id="welcome-lang-select" class="ui-lang-select welcome-lang-select" aria-label="Idioma de la plataforma">
+                            <option value="es">ES · Español</option>
+                            <option value="en">EN · English</option>
+                            <option value="zh">ZH · 中文</option>
+                            <option value="hi">HI · हिन्दी</option>
+                            <option value="fr">FR · Français</option>
+                            <option value="ar">AR · العربية</option>
+                            <option value="pt">PT · Português</option>
+                            <option value="ru">RU · Русский</option>
+                        </select>
+
+                        <label class="welcome-block-label" style="margin-top:0.85rem;" data-i18n="a11y_theme_label">Tema visual de la interfaz</label>
+                        <div class="a11y-pill-grid">
+                            <button type="button" class="a11y-choice-btn active" data-welcome-theme="dark">
+                                <i data-lucide="moon"></i>
+                                <span data-i18n="theme_dark">Oscuro</span>
+                            </button>
+                            <button type="button" class="a11y-choice-btn" data-welcome-theme="light">
+                                <i data-lucide="sun"></i>
+                                <span data-i18n="theme_light">Claro</span>
+                            </button>
+                            <button type="button" class="a11y-choice-btn" data-welcome-theme="high-contrast">
+                                <i data-lucide="contrast"></i>
+                                <span data-i18n="theme_hc">Alto Contraste</span>
+                            </button>
+                        </div>
+
+                        <label class="welcome-block-label" style="margin-top:0.85rem;" data-i18n="a11y_scale_label">Tamaño de lectura</label>
+                        <div class="a11y-pill-grid">
+                            <button type="button" class="a11y-choice-btn active" data-welcome-scale="100" data-i18n="scale_100">Normal (100%)</button>
+                            <button type="button" class="a11y-choice-btn" data-welcome-scale="112" data-i18n="scale_112">Grande (112%)</button>
+                            <button type="button" class="a11y-choice-btn" data-welcome-scale="125" data-i18n="scale_125">Muy grande (125%)</button>
+                        </div>
+
+                        <div class="welcome-a11y-checks">
+                            <label class="contrast-privacy-check">
+                                <input type="checkbox" id="welcome-reduced-motion">
+                                <span data-i18n="a11y_reduced_motion">Reducir animaciones, transiciones y vuelos del mapa</span>
+                            </label>
+                            <label class="contrast-privacy-check">
+                                <input type="checkbox" id="welcome-enhanced-focus">
+                                <span data-i18n="a11y_focus">Resaltar contorno de foco al navegar con teclado (Tab)</span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="welcome-panel-box welcome-access-box">
+                        <span class="welcome-block-label" data-i18n="welcome_access_title">¿Cómo deseas ingresar?</span>
+
+                        <div id="welcome-session-banner" class="welcome-session-banner hidden">
+                            <div>
+                                <span data-i18n="welcome_active_session">Sesión activa:</span>
+                                <strong id="welcome-session-name">Usuario</strong>
+                            </div>
+                            <button type="button" class="btn-primary welcome-action-btn" id="welcome-btn-continue-session">
+                                <i data-lucide="arrow-right"></i>
+                                <span data-i18n="welcome_continue_dest">Elegir sección para entrar</span>
+                            </button>
+                        </div>
+
+                        <div id="welcome-guest-actions" class="welcome-auth-actions">
+                            <div class="welcome-auth-pair">
+                                <button type="button" class="btn-primary welcome-action-btn" id="welcome-btn-login">
+                                    <i data-lucide="log-in"></i>
+                                    <span data-i18n="welcome_btn_login_only">Iniciar sesión</span>
+                                </button>
+                                <button type="button" class="btn-modal-secondary welcome-action-btn" id="welcome-btn-register">
+                                    <i data-lucide="user-plus"></i>
+                                    <span data-i18n="welcome_btn_register">Crear cuenta</span>
+                                </button>
+                            </div>
+
+                            <div class="welcome-role-matrix" aria-label="Acceso y registro por rol">
+                                <span class="welcome-role-matrix-title" data-i18n="welcome_role_matrix_title">Entrar o registrarse por rol</span>
+                                <div class="welcome-role-row">
+                                    <span class="welcome-role-label" data-i18n="role_user_short">Usuario</span>
+                                    <div class="welcome-role-actions">
+                                        <button type="button" class="welcome-role-btn role-user" data-role-auth="login:user" data-i18n="welcome_role_login_short">Entrar</button>
+                                        <button type="button" class="welcome-role-btn role-user" data-role-auth="register:user" data-i18n="welcome_role_register_short">Registro</button>
+                                    </div>
+                                </div>
+                                <div class="welcome-role-row">
+                                    <span class="welcome-role-label" data-i18n="role_mod_short">Moderador</span>
+                                    <div class="welcome-role-actions">
+                                        <button type="button" class="welcome-role-btn role-mod" data-role-auth="login:moderator" data-i18n="welcome_role_login_short">Entrar</button>
+                                        <button type="button" class="welcome-role-btn role-mod" data-role-auth="register:moderator" data-i18n="welcome_role_register_short">Registro</button>
+                                    </div>
+                                </div>
+                                <div class="welcome-role-row">
+                                    <span class="welcome-role-label" data-i18n="role_owner_short">Dueño</span>
+                                    <div class="welcome-role-actions">
+                                        <button type="button" class="welcome-role-btn role-owner" data-role-auth="login:owner" data-i18n="welcome_role_login_short">Entrar</button>
+                                        <button type="button" class="welcome-role-btn role-owner" data-role-auth="register:owner" data-i18n="welcome_role_register_short">Registro</button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div id="welcome-google-section" class="welcome-google-section hidden">
+                                <div id="welcome-google-btn-slot" class="google-signin-btn-slot"></div>
+                                <p id="welcome-google-status-note" class="google-signin-status-note"></p>
+                            </div>
+
+                            <button type="button" class="btn-modal-secondary welcome-action-btn" id="welcome-btn-guest">
+                                <i data-lucide="compass"></i>
+                                <span data-i18n="welcome_btn_guest">Entrar como Invitado</span>
+                            </button>
+
+                            <p class="welcome-guest-note" data-i18n="welcome_guest_note">
+                                Como invitado podrás explorar el mapa, leer investigaciones y ver el foro; para subir contenido o comentar inicia sesión.
+                            </p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Paso 2: Selección de sección tras elegir acceso -->
+            <div id="welcome-step-destination" class="welcome-step hidden">
+                <div class="welcome-dest-header">
+                    <div>
+                        <h2 data-i18n="welcome_dest_title">Elige a dónde quieres ir</h2>
+                        <p data-i18n="welcome_dest_subtitle">Luego podrás cambiar entre las tres secciones desde la barra superior.</p>
+                    </div>
+                    <button type="button" class="btn-modal-secondary" id="welcome-btn-back-setup">
+                        <i data-lucide="arrow-left"></i>
+                        <span data-i18n="welcome_back_btn">Cambiar idioma o acceso</span>
+                    </button>
+                </div>
+
+                <div class="welcome-dest-grid">
+                    <button type="button" class="welcome-dest-card" id="welcome-go-map" data-welcome-area="map">
+                        <div class="welcome-dest-icon"><i data-lucide="map"></i></div>
+                        <h3 data-i18n="area_map">Mapa Musical</h3>
+                        <p data-i18n="welcome_card_map_desc">Explora canciones geolocalizadas, relieves, filtros y línea de tiempo.</p>
+                    </button>
+
+                    <button type="button" class="welcome-dest-card" id="welcome-go-library" data-welcome-area="library">
+                        <div class="welcome-dest-icon"><i data-lucide="book-open"></i></div>
+                        <h3 data-i18n="area_library">Biblioteca</h3>
+                        <p data-i18n="welcome_card_lib_desc">Consulta y comparte investigaciones, PDFs e infografías territoriales.</p>
+                    </button>
+
+                    <button type="button" class="welcome-dest-card" id="welcome-go-forum" data-welcome-area="forum">
+                        <div class="welcome-dest-icon"><i data-lucide="messages-square"></i></div>
+                        <h3 data-i18n="area_forum">Foro</h3>
+                        <p data-i18n="welcome_card_forum_desc">Participa en debates académicos, dudas docentes y propuestas.</p>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Pop-up de consentimiento para recordar preferencias en JSON local -->
+    <div class="modal-overlay hidden prefs-consent-overlay" id="prefs-consent-modal">
+        <div class="modal-card prefs-consent-card" role="dialog" aria-modal="true" aria-labelledby="prefs-consent-title">
+            <div class="modal-header">
+                <div class="modal-title-group">
+                    <i data-lucide="bookmark-check" class="modal-icon-help"></i>
+                    <div>
+                        <h3 id="prefs-consent-title" data-i18n="prefs_modal_title">¿Recordar tus preferencias?</h3>
+                    </div>
+                </div>
+            </div>
+            <p class="prefs-consent-body" data-i18n="prefs_modal_body">
+                ¿Quieres guardar tu idioma, tema, tamaño de letra y modo de entrada en formato JSON local en este navegador para próximas visitas?
+            </p>
+            <div class="prefs-consent-summary" id="prefs-consent-summary"></div>
+            <div class="modal-actions">
+                <button type="button" class="btn-modal-secondary" id="prefs-consent-decline" data-i18n="prefs_decline_btn">No, solo por esta visita</button>
+                <button type="button" class="btn-primary" id="prefs-consent-accept" style="margin:0;" data-i18n="prefs_accept_btn">Sí, recordar aquí</button>
+            </div>
+        </div>
     </div>
 
     <!-- Modal de reportes -->
@@ -1272,21 +1541,33 @@
                 </div>
 
                 <form id="auth-login-form" class="modal-form">
+                    <div class="auth-role-picker" id="login-role-picker" role="group" aria-label="Rol de inicio de sesión">
+                        <button type="button" class="auth-role-pill role-user active" data-login-role="user">Usuario</button>
+                        <button type="button" class="auth-role-pill role-mod" data-login-role="moderator">Moderador</button>
+                        <button type="button" class="auth-role-pill role-owner" data-login-role="owner">Dueño</button>
+                    </div>
+                    <p id="login-role-hint" class="auth-role-hint">Ingresa con tu usuario o correo electrónico de tu cuenta.</p>
                     <div class="form-group">
-                        <label for="login-username">Usuario *</label>
-                        <input type="text" id="login-username" placeholder="Ej: docente, moderador, owner" autocomplete="username" required>
+                        <label for="login-username">Usuario o correo electrónico *</label>
+                        <input type="text" id="login-username" placeholder="Ej: user.1 o correo@gmail.com" autocomplete="username" required>
                     </div>
                     <div class="form-group">
                         <label for="login-password">Contraseña *</label>
                         <input type="password" id="login-password" placeholder="Tu contraseña" autocomplete="current-password" required>
                     </div>
                     <div id="auth-login-error" class="auth-feedback-error hidden"></div>
-                    <button type="submit" class="btn-primary" style="margin: 0.25rem 0 0;">
+                    <button type="submit" class="btn-primary" id="btn-submit-login" style="margin: 0.25rem 0 0;">
                         <i data-lucide="log-in"></i> Entrar
                     </button>
                 </form>
 
                 <form id="auth-register-form" class="modal-form hidden">
+                    <div class="auth-role-picker" id="register-role-picker" role="group" aria-label="Rol a registrar">
+                        <button type="button" class="auth-role-pill role-user active" data-register-role="user">Usuario</button>
+                        <button type="button" class="auth-role-pill role-mod" data-register-role="moderator">Moderador</button>
+                        <button type="button" class="auth-role-pill role-owner" data-register-role="owner">Dueño</button>
+                    </div>
+                    <p id="register-role-hint" class="auth-role-hint">Registro abierto para explorar, comentar y enviar aportes.</p>
                     <div class="form-group">
                         <label for="reg-display-name">Nombre visible *</label>
                         <input type="text" id="reg-display-name" placeholder="Ej: Dra. Elena Valdés" required>
@@ -1294,6 +1575,10 @@
                     <div class="form-group">
                         <label for="reg-username">Nombre de usuario *</label>
                         <input type="text" id="reg-username" placeholder="Ej: elena.valdes" autocomplete="username" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="reg-email">Correo electrónico (Opcional)</label>
+                        <input type="email" id="reg-email" placeholder="Ej: elena.valdes@gmail.com" autocomplete="email">
                     </div>
                     <div class="form-group">
                         <label for="reg-profile-type">Cargo / Perfil en la comunidad *</label>
@@ -1310,12 +1595,16 @@
                         <label for="reg-country">País (Opcional)</label>
                         <input type="text" id="reg-country" list="profile-country-options" placeholder="Ej: Chile, México, España, Brasil">
                     </div>
+                    <div class="form-group hidden" id="reg-role-code-group">
+                        <label for="reg-role-code">Código de autorización institucional</label>
+                        <input type="password" id="reg-role-code" placeholder="Clave de invitación (.env del servidor)" autocomplete="off">
+                    </div>
                     <div class="form-group">
                         <label for="reg-password">Contraseña *</label>
                         <input type="password" id="reg-password" placeholder="Mínimo 4 caracteres" autocomplete="new-password" required>
                     </div>
                     <div id="auth-register-error" class="auth-feedback-error hidden"></div>
-                    <button type="submit" class="btn-primary" style="margin: 0.25rem 0 0;">
+                    <button type="submit" class="btn-primary" id="btn-submit-register" style="margin: 0.25rem 0 0;">
                         <i data-lucide="user-plus"></i> Crear Cuenta y Entrar
                     </button>
                 </form>
@@ -1325,21 +1614,6 @@
                     <div id="google-signin-btn-slot" class="google-signin-btn-slot"></div>
                     <p id="google-signin-status-note" class="google-signin-status-note"></p>
                     <div id="auth-google-error" class="auth-feedback-error hidden"></div>
-                </div>
-
-                <div class="auth-demo-box">
-                    <span class="auth-demo-title">Accesos rápidos de demostración (Jerarquía de Roles):</span>
-                    <div class="auth-demo-buttons">
-                        <button type="button" class="btn-demo-role role-owner" onclick="quickDemoLogin('owner', 'owner123')">
-                            <strong>Owner</strong><span>Propietario</span>
-                        </button>
-                        <button type="button" class="btn-demo-role role-mod" onclick="quickDemoLogin('moderador', 'mod123')">
-                            <strong>Moderador</strong><span>Curatorial</span>
-                        </button>
-                        <button type="button" class="btn-demo-role role-user" onclick="quickDemoLogin('docente', 'docente123')">
-                            <strong>Usuario</strong><span>Docente</span>
-                        </button>
-                    </div>
                 </div>
             </div>
 
@@ -1713,6 +1987,19 @@
                 </label>
             </div>
 
+            <div class="a11y-section-block">
+                <label class="a11y-block-label">Preferencias guardadas (JSON local)</label>
+                <p id="a11y-json-status" class="a11y-json-status">Guardadas en este navegador.</p>
+                <div class="a11y-json-actions">
+                    <button type="button" class="btn-modal-secondary" id="btn-export-prefs-json">Exportar .json</button>
+                    <label class="btn-modal-secondary a11y-import-label">
+                        Importar .json
+                        <input type="file" id="inp-import-prefs-json" accept="application/json,.json" hidden>
+                    </label>
+                    <button type="button" class="btn-modal-secondary" id="btn-forget-prefs">Olvidar preferencias</button>
+                </div>
+            </div>
+
             <div class="modal-actions">
                 <button type="button" class="btn-modal-secondary" id="btn-reset-a11y" data-i18n="btn_reset_a11y">Restaurar valores</button>
                 <button type="button" class="btn-primary" id="btn-close-a11y-ok" style="margin: 0;" data-i18n="btn_apply_close">Aplicar y cerrar</button>
@@ -1722,10 +2009,12 @@
 
     <script src="leaflet/leaflet.js"></script>
 
-    <script src="js/i18n.js?v=20261211-clean-opt"></script>
-    <script src="js/taxonomy_ui.js?v=20261211-clean-opt"></script>
-    <script src="js/preferences_and_profile_ui.js?v=20261211-clean-opt"></script>
-    <script src="app.js?v=20261211-clean-opt"></script>
+    <script src="js/i18n.js?v=20261213-forum-song-bridge"></script>
+    <script src="js/taxonomy_ui.js?v=20261213-forum-song-bridge"></script>
+    <script src="js/preferences_and_profile_ui.js?v=20261213-forum-song-bridge"></script>
+    <script src="js/workspace_ui.js?v=20261213-forum-song-bridge"></script>
+    <script src="js/library_forum_ui.js?v=20261213-forum-song-bridge"></script>
+    <script src="app.js?v=20261213-forum-song-bridge"></script>
 </body>
 
 </html>
