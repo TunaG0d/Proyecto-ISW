@@ -219,13 +219,99 @@ class ProfileAndGoogleAuthTests(unittest.TestCase):
                 server.init_db()
                 conn = sqlite3.connect(legacy_db)
                 cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
-                self.assertTrue({"country", "is_contributor", "name_display_mode", "google_sub", "email"}.issubset(cols))
+                self.assertTrue({"country", "is_contributor", "name_display_mode", "google_sub", "email", "recovery_email"}.issubset(cols))
                 row = conn.execute("SELECT display_name, name_display_mode FROM users WHERE username = 'legacy_user'").fetchone()
                 self.assertEqual(row[0], "Usuario Legado")
                 self.assertEqual(row[1], "display_name")
                 conn.close()
             finally:
                 server.DB_PATH = orig_db
+
+    def test_04_password_reset_via_backup_email_and_guards(self):
+        import re
+        from services.notifications import SmtpEmailChannel
+
+        status, reg = self.request_json("POST", "/api/auth/register", {
+            "username": "recupera_test",
+            "displayName": "Camila Recupera",
+            "email": "principal.camila@example.org",
+            "recoveryEmail": "respaldo.camila@example.org",
+            "password": "ClaveInicial_1",
+        })
+        self.assertEqual(status, 201)
+        active_token = reg["token"]
+        self.assertEqual(reg["user"]["recoveryEmail"], "respaldo.camila@example.org")
+
+        # Validación de formato inválido en PATCH /api/auth/profile
+        status, _ = self.request_json("PATCH", "/api/auth/profile", {"recoveryEmail": "no-es-correo"}, token=active_token)
+        self.assertEqual(status, 400)
+
+        # Con SMTP desactivado responde 503 honesto sin simular envío
+        with patch.dict(os.environ, {"SMTP_ENABLED": "false"}, clear=False):
+            status, no_smtp = self.request_json("POST", "/api/auth/password-reset/request", {"identifier": "recupera_test"})
+            self.assertEqual(status, 503)
+            self.assertIn("SMTP_ENABLED", no_smtp["error"])
+
+        # Con SMTP habilitado envía al correo de respaldo (recoveryEmail) sin intervención del Owner
+        sent_messages = []
+
+        def fake_send(_self, to_addr, subject, body):
+            sent_messages.append((to_addr, subject, body))
+            return True, ""
+
+        with patch.dict(
+            os.environ,
+            {"SMTP_ENABLED": "true", "SMTP_HOST": "smtp.example.org", "SMTP_USER": "no-reply@example.org"},
+            clear=False,
+        ):
+            with patch.object(SmtpEmailChannel, "send_transactional_email", autospec=True, side_effect=fake_send):
+                status, res_req = self.request_json(
+                    "POST",
+                    "/api/auth/password-reset/request",
+                    {"identifier": "recupera_test"},
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(len(sent_messages), 1)
+                self.assertEqual(sent_messages[0][0], "respaldo.camila@example.org")
+                m = re.search(r"(\d{6})", sent_messages[0][2])
+                self.assertIsNotNone(m)
+                reset_code = m.group(1)
+
+        # Código incorrecto rechazado con 400
+        wrong_code = "000000" if reset_code != "000000" else "999999"
+        status, _ = self.request_json(
+            "POST",
+            "/api/auth/password-reset/confirm",
+            {"identifier": "recupera_test", "code": wrong_code, "newPassword": "NuevaClave_2"},
+        )
+        self.assertEqual(status, 400)
+
+        # Confirmación válida actualiza clave e invalida sesión previa
+        status, ok_conf = self.request_json(
+            "POST",
+            "/api/auth/password-reset/confirm",
+            {"identifier": "respaldo.camila@example.org", "code": reset_code, "newPassword": "NuevaClave_2"},
+        )
+        self.assertEqual(status, 200)
+
+        status, me_after = self.request_json("GET", "/api/auth/me", token=active_token)
+        self.assertEqual(status, 200)
+        self.assertIsNone(me_after["user"])
+
+        # No permite reutilizar el mismo código ni entrar con la clave antigua
+        status, _ = self.request_json(
+            "POST",
+            "/api/auth/password-reset/confirm",
+            {"identifier": "recupera_test", "code": reset_code, "newPassword": "OtraClave_3"},
+        )
+        self.assertEqual(status, 400)
+
+        status, old_login = self.request_json("POST", "/api/auth/login", {"username": "recupera_test", "password": "ClaveInicial_1"})
+        self.assertEqual(status, 401)
+
+        status, new_login = self.request_json("POST", "/api/auth/login", {"username": "recupera_test", "password": "NuevaClave_2"})
+        self.assertEqual(status, 200)
+        self.assertEqual(new_login["user"]["username"], "recupera_test")
 
 
 if __name__ == "__main__":

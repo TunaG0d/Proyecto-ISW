@@ -54,10 +54,7 @@ class SmtpEmailChannel(NotificationChannel):
         user = os.environ.get("SMTP_USER", "").strip()
         return bool(enabled and host and user)
 
-    def send(self, cursor, event: dict, recipients: list):
-        if not self.is_enabled():
-            return
-
+    def _smtp_settings(self):
         host = os.environ.get("SMTP_HOST", "").strip()
         try:
             port = int(os.environ.get("SMTP_PORT", "587").strip() or "587")
@@ -66,6 +63,46 @@ class SmtpEmailChannel(NotificationChannel):
         user = os.environ.get("SMTP_USER", "").strip()
         password = os.environ.get("SMTP_PASSWORD", "").strip()
         sender = os.environ.get("SMTP_FROM", user).strip() or user
+        use_ssl = os.environ.get("SMTP_USE_SSL", "").strip().lower() in ("1", "true", "yes", "on") or port == 465
+        return host, port, user, password, sender, use_ssl
+
+    def _open_smtp_connection(self):
+        host, port, user, password, _sender, use_ssl = self._smtp_settings()
+        smtp_cls = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
+        smtp = smtp_cls(host, port, timeout=8)
+        if not use_ssl and smtp.has_extn("starttls"):
+            smtp.starttls()
+        if password:
+            smtp.login(user, password)
+        return smtp
+
+    def send_transactional_email(self, to_addr: str, subject: str, body: str):
+        """Envía un correo transaccional inmediato (ej. código de recuperación) sin costo de SaaS."""
+        clean_to = (to_addr or "").strip()
+        if not clean_to or "@" not in clean_to or "." not in clean_to.split("@")[-1]:
+            return False, "Correo de destino inválido."
+        if not self.is_enabled():
+            return False, "El envío SMTP no está habilitado (SMTP_ENABLED=false)."
+
+        _, _, _, _, sender, _ = self._smtp_settings()
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        msg["From"] = sender
+        msg["To"] = clean_to
+        msg.set_content(body)
+
+        try:
+            with self._open_smtp_connection() as smtp:
+                smtp.send_message(msg)
+            return True, ""
+        except Exception as exc:
+            return False, str(exc)
+
+    def send(self, cursor, event: dict, recipients: list):
+        if not self.is_enabled():
+            return
+
+        _, _, _, _, sender, _ = self._smtp_settings()
 
         emails = []
         for rec in recipients:
@@ -88,10 +125,7 @@ class SmtpEmailChannel(NotificationChannel):
 
         def _dispatch():
             try:
-                with smtplib.SMTP(host, port, timeout=6) as smtp:
-                    smtp.starttls()
-                    if password:
-                        smtp.login(user, password)
+                with self._open_smtp_connection() as smtp:
                     for to_addr in emails:
                         msg = EmailMessage()
                         msg["Subject"] = subject

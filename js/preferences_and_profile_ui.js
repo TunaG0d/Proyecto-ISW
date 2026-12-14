@@ -361,6 +361,7 @@
         const countryInp = document.getElementById('edit-profile-country');
         const typeSel = document.getElementById('edit-profile-type');
         const modeSel = document.getElementById('edit-profile-name-mode');
+        const recoveryInp = document.getElementById('edit-profile-recovery-email');
         const contribChk = document.getElementById('edit-profile-contributor');
         const fb = document.getElementById('profile-edit-feedback');
 
@@ -368,6 +369,7 @@
         if (countryInp) countryInp.value = user.country || '';
         if (typeSel && user.profileType) typeSel.value = user.profileType;
         if (modeSel) modeSel.value = user.nameDisplayMode === 'username' ? 'username' : 'display_name';
+        if (recoveryInp) recoveryInp.value = user.recoveryEmail || '';
         if (contribChk) contribChk.checked = Boolean(user.isContributor);
         if (fb) fb.classList.add('hidden');
     };
@@ -396,6 +398,7 @@
                 country: document.getElementById('edit-profile-country')?.value.trim() || '',
                 profileType: document.getElementById('edit-profile-type')?.value || 'Público General',
                 nameDisplayMode: document.getElementById('edit-profile-name-mode')?.value || 'display_name',
+                recoveryEmail: document.getElementById('edit-profile-recovery-email')?.value.trim() || '',
                 isContributor: Boolean(document.getElementById('edit-profile-contributor')?.checked),
             };
 

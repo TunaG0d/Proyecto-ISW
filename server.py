@@ -183,6 +183,15 @@ def verify_password(password: str, stored_hash: str, salt: str) -> bool:
     computed, _ = hash_password(password, salt)
     return secrets.compare_digest(computed, stored_hash)
 
+def is_valid_email_syntax(addr: str) -> bool:
+    clean = (addr or "").strip()
+    if not clean or len(clean) > 120 or any(ch.isspace() for ch in clean):
+        return False
+    if clean.count("@") != 1:
+        return False
+    local, domain = clean.split("@", 1)
+    return bool(local and "." in domain and not domain.startswith(".") and not domain.endswith("."))
+
 def serialize_user_row(row):
     keys = row.keys()
     mode = (row['name_display_mode'] if 'name_display_mode' in keys else 'display_name') or 'display_name'
@@ -203,6 +212,7 @@ def serialize_user_row(row):
         "isBanned": bool(row['is_banned']),
         "banReason": row['ban_reason'] or '',
         "email": (row['email'] if 'email' in keys else '') or '',
+        "recoveryEmail": (row['recovery_email'] if 'recovery_email' in keys else '') or '',
         "avatarUrl": (row['avatar_url'] if 'avatar_url' in keys else '') or '',
         "authProvider": "google" if g_sub else "local",
         "createdAt": row['created_at']
@@ -583,6 +593,7 @@ def init_db():
         name_display_mode TEXT NOT NULL DEFAULT 'display_name',
         google_sub TEXT,
         email TEXT DEFAULT '',
+        recovery_email TEXT DEFAULT '',
         avatar_url TEXT DEFAULT '',
         is_verified INTEGER NOT NULL DEFAULT 0,
         is_banned INTEGER NOT NULL DEFAULT 0,
@@ -601,6 +612,7 @@ def init_db():
         ("name_display_mode", "TEXT NOT NULL DEFAULT 'display_name'"),
         ("google_sub", "TEXT"),
         ("email", "TEXT DEFAULT ''"),
+        ("recovery_email", "TEXT DEFAULT ''"),
         ("avatar_url", "TEXT DEFAULT ''"),
     ):
         if ucol_name not in user_cols:
@@ -617,6 +629,21 @@ def init_db():
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
     """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS password_reset_tokens (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        code_hash TEXT NOT NULL,
+        code_salt TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        used INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_pwd_reset_user ON password_reset_tokens(user_id, used)")
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS comments (
@@ -1453,6 +1480,10 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             self.handle_auth_login(body)
         elif path == "/api/auth/google":
             self.handle_auth_google(body)
+        elif path == "/api/auth/password-reset/request":
+            self.handle_password_reset_request(body)
+        elif path == "/api/auth/password-reset/confirm":
+            self.handle_password_reset_confirm(body)
         elif path == "/api/auth/logout":
             self.handle_auth_logout()
         elif path == "/api/songs":
@@ -1616,6 +1647,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             "ownerInviteConfigured": owner_invite_configured,
             "googleEnabled": bool(cid),
             "googleClientId": cid,
+            "smtpEnabled": SmtpEmailChannel().is_enabled(),
             "maxLibraryUploadMb": round(MAX_LIBRARY_UPLOAD_BYTES / (1024 * 1024), 1),
             "validProfileTypes": list(VALID_PROFILE_TYPES),
             "validNameDisplayModes": list(VALID_NAME_DISPLAY_MODES),
@@ -1629,6 +1661,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         username = (body.get('username') or '').strip().lower()
         display_name = (body.get('displayName') or '').strip()
         email = (body.get('email') or '').strip().lower()[:120]
+        recovery_email = (body.get('recoveryEmail') or '').strip().lower()[:120]
         password = (body.get('password') or '').strip()
         profile_type = (body.get('profileType') or 'Público General').strip()
         country = (body.get('country') or '').strip()[:80]
@@ -1642,8 +1675,11 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         if len(username) < 3 or not all(c.isalnum() or c in '._-' for c in username):
             self.send_json_response({"success": False, "error": "El usuario debe tener al menos 3 caracteres (letras, números, . _ -)."}, status=400)
             return
-        if email and ('@' not in email or '.' not in email.split('@')[-1]):
+        if email and not is_valid_email_syntax(email):
             self.send_json_response({"success": False, "error": "El formato del correo electrónico no es válido."}, status=400)
+            return
+        if recovery_email and not is_valid_email_syntax(recovery_email):
+            self.send_json_response({"success": False, "error": "El formato del correo de respaldo no es válido."}, status=400)
             return
         if len(display_name) < 2:
             self.send_json_response({"success": False, "error": "Ingresa tu nombre completo o nombre visible."}, status=400)
@@ -1691,10 +1727,10 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         try:
             cursor.execute(
                 """
-                INSERT INTO users (username, display_name, password_hash, salt, role, profile_type, country, is_contributor, name_display_mode, email, is_verified)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO users (username, display_name, password_hash, salt, role, profile_type, country, is_contributor, name_display_mode, email, recovery_email, is_verified)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (username, display_name, phash, salt, requested_role, profile_type, country, is_contributor, name_display_mode, email, is_verified)
+                (username, display_name, phash, salt, requested_role, profile_type, country, is_contributor, name_display_mode, email, recovery_email, is_verified)
             )
             user_id = cursor.lastrowid
             token = secrets.token_urlsafe(32)
@@ -1737,16 +1773,21 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         is_contributor = (1 if bool(body['isContributor']) else 0) if 'isContributor' in body else (1 if user.get('isContributor') else 0)
+        recovery_email = (body.get('recoveryEmail') if 'recoveryEmail' in body else user.get('recoveryEmail', '')) or ''
+        recovery_email = str(recovery_email).strip().lower()[:120]
+        if recovery_email and not is_valid_email_syntax(recovery_email):
+            self.send_json_response({"success": False, "error": "El formato del correo de respaldo no es válido."}, status=400)
+            return
 
         conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute(
             """
             UPDATE users
-            SET display_name = ?, profile_type = ?, country = ?, is_contributor = ?, name_display_mode = ?
+            SET display_name = ?, profile_type = ?, country = ?, is_contributor = ?, name_display_mode = ?, recovery_email = ?
             WHERE id = ?
             """,
-            (display_name, profile_type, country, is_contributor, name_display_mode, user['id']),
+            (display_name, profile_type, country, is_contributor, name_display_mode, recovery_email, user['id']),
         )
         cursor.execute("SELECT * FROM users WHERE id = ?", (user['id'],))
         updated_row = cursor.fetchone()
@@ -1769,6 +1810,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
                 "country": user.get("country", ""),
                 "isContributor": bool(user.get("isContributor", False)),
                 "nameDisplayMode": user.get("nameDisplayMode", "display_name"),
+                "recoveryEmail": user.get("recoveryEmail", ""),
             },
             after_obj={
                 "displayName": updated_user["displayName"],
@@ -1776,6 +1818,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
                 "country": updated_user["country"],
                 "isContributor": updated_user["isContributor"],
                 "nameDisplayMode": updated_user["nameDisplayMode"],
+                "recoveryEmail": updated_user["recoveryEmail"],
             },
             reversible=False,
         )
@@ -1915,6 +1958,182 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
                 conn.commit()
                 conn.close()
         self.send_json_response({"success": True})
+
+    def _find_user_for_reset(self, cursor, identifier: str):
+        clean = (identifier or "").strip().lower()
+        if not clean:
+            return None
+        cursor.execute(
+            """
+            SELECT * FROM users
+            WHERE LOWER(username) = ?
+               OR (email != '' AND LOWER(email) = ?)
+               OR (recovery_email != '' AND LOWER(recovery_email) = ?)
+            ORDER BY id ASC LIMIT 1
+            """,
+            (clean, clean, clean),
+        )
+        return cursor.fetchone()
+
+    def handle_password_reset_request(self, body):
+        """Genera un código temporal de 6 dígitos y lo envía automáticamente al correo de respaldo vía SMTP."""
+        identifier = (body.get("identifier") or body.get("username") or body.get("email") or "").strip().lower()
+        if len(identifier) < 3:
+            self.send_json_response({"success": False, "error": "Ingresa tu usuario o correo electrónico."}, status=400)
+            return
+
+        mailer = SmtpEmailChannel()
+        if not mailer.is_enabled():
+            self.send_json_response(
+                {
+                    "success": False,
+                    "error": "El envío automático al correo de respaldo requiere activar SMTP_ENABLED=true con una cuenta emisora gratuita (ej. Gmail o Brevo) en el .env del servidor.",
+                },
+                status=503,
+            )
+            return
+
+        generic_ok = "Si la cuenta existe y tiene un correo de respaldo o principal válido, enviamos un código de 6 dígitos (vigente 15 minutos)."
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        row = self._find_user_for_reset(cursor, identifier)
+        if not row or row["is_banned"]:
+            conn.close()
+            self.send_json_response({"success": True, "message": generic_ok})
+            return
+
+        target_email = (row["recovery_email"] or row["email"] or "").strip()
+        if not is_valid_email_syntax(target_email):
+            conn.close()
+            self.send_json_response({"success": True, "message": generic_ok})
+            return
+
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        code_hash, code_salt = hash_password(code)
+        expires_at = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=15)).isoformat()
+
+        cursor.execute("UPDATE password_reset_tokens SET used = 1 WHERE user_id = ? AND used = 0", (row["id"],))
+        cursor.execute(
+            "INSERT INTO password_reset_tokens (user_id, code_hash, code_salt, expires_at) VALUES (?, ?, ?, ?)",
+            (row["id"], code_hash, code_salt, expires_at),
+        )
+        token_id = cursor.lastrowid
+        conn.commit()
+
+        email_body = (
+            f"Hola {row['display_name']} (@{row['username']}),\n\n"
+            "Recibimos una solicitud para restablecer tu contraseña en Atlas Musical Geográfico.\n"
+            f"Tu código temporal de un solo uso es: {code}\n\n"
+            "Vence en 15 minutos. Si no solicitaste este cambio, ignora este mensaje."
+        )
+        sent_ok, _err = mailer.send_transactional_email(
+            target_email,
+            "[Atlas Musical] Código de recuperación de contraseña",
+            email_body,
+        )
+        if not sent_ok:
+            cursor.execute("UPDATE password_reset_tokens SET used = 1 WHERE id = ?", (token_id,))
+            conn.commit()
+            conn.close()
+            self.send_json_response(
+                {"success": False, "error": "No se pudo entregar el correo desde el servidor SMTP configurado. Revisa credenciales y conexión."},
+                status=502,
+            )
+            return
+
+        conn.close()
+        self.send_json_response({"success": True, "message": generic_ok})
+
+    def handle_password_reset_confirm(self, body):
+        """Valida código de recuperación de 6 dígitos, actualiza contraseña y revoca sesiones previas."""
+        identifier = (body.get("identifier") or body.get("username") or body.get("email") or "").strip().lower()
+        code = (body.get("code") or "").strip()
+        new_password = (body.get("newPassword") or body.get("password") or "").strip()
+
+        if len(identifier) < 3:
+            self.send_json_response({"success": False, "error": "Ingresa tu usuario o correo."}, status=400)
+            return
+        if not code.isdigit() or len(code) != 6:
+            self.send_json_response({"success": False, "error": "Ingresa el código numérico de 6 dígitos."}, status=400)
+            return
+        if len(new_password) < 4:
+            self.send_json_response({"success": False, "error": "La nueva contraseña debe tener al menos 4 caracteres."}, status=400)
+            return
+
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        row = self._find_user_for_reset(cursor, identifier)
+        if not row or row["is_banned"]:
+            conn.close()
+            self.send_json_response({"success": False, "error": "Código inválido o expirado."}, status=400)
+            return
+
+        cursor.execute(
+            "SELECT * FROM password_reset_tokens WHERE user_id = ? AND used = 0 ORDER BY id DESC LIMIT 1",
+            (row["id"],),
+        )
+        tok = cursor.fetchone()
+        if not tok:
+            conn.close()
+            self.send_json_response({"success": False, "error": "Código inválido o expirado."}, status=400)
+            return
+
+        try:
+            exp_dt = datetime.datetime.fromisoformat(tok["expires_at"])
+        except ValueError:
+            exp_dt = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+        now_dt = datetime.datetime.now(datetime.timezone.utc)
+
+        if now_dt > exp_dt or tok["attempts"] >= 5:
+            cursor.execute("UPDATE password_reset_tokens SET used = 1 WHERE id = ?", (tok["id"],))
+            conn.commit()
+            conn.close()
+            self.send_json_response({"success": False, "error": "El código expiró o superó el límite de intentos. Solicita uno nuevo."}, status=400)
+            return
+
+        if not verify_password(code, tok["code_hash"], tok["code_salt"]):
+            next_attempts = int(tok["attempts"]) + 1
+            cursor.execute(
+                "UPDATE password_reset_tokens SET attempts = ?, used = CASE WHEN ? >= 5 THEN 1 ELSE used END WHERE id = ?",
+                (next_attempts, next_attempts, tok["id"]),
+            )
+            conn.commit()
+            conn.close()
+            self.send_json_response({"success": False, "error": "Código inválido o expirado."}, status=400)
+            return
+
+        new_hash, new_salt = hash_password(new_password)
+        cursor.execute("UPDATE password_reset_tokens SET used = 1 WHERE user_id = ?", (row["id"],))
+        cursor.execute("UPDATE users SET password_hash = ?, salt = ? WHERE id = ?", (new_hash, new_salt, row["id"]))
+        cursor.execute("DELETE FROM sessions WHERE user_id = ?", (row["id"],))
+
+        user_obj = serialize_user_row(row)
+        record_activity(
+            cursor,
+            category='account',
+            action_type='password_reset',
+            actor_user=user_obj,
+            subject_user_id=row['id'],
+            subject_name=user_obj['publicName'],
+            target_type='user',
+            target_id=row['id'],
+            target_label=f"@{user_obj['username']}",
+            summary="Restableció su contraseña mediante código al correo de respaldo.",
+            reversible=False,
+        )
+        dispatch_user_notifications(
+            cursor,
+            [row['id']],
+            category='security',
+            title='Contraseña actualizada',
+            message='Tu contraseña se restableció correctamente con el código enviado a tu correo de respaldo.',
+            link_area='map',
+            target_type='user',
+            target_id=row['id'],
+        )
+        conn.commit()
+        conn.close()
+        self.send_json_response({"success": True, "message": "Contraseña actualizada. Ya puedes iniciar sesión con tu nueva clave."})
 
     def handle_get_songs(self, query):
         status = query.get('status', [None])[0]

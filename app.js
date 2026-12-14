@@ -5856,20 +5856,47 @@ function setRegisterRole(role = 'user') {
 function setAuthModalMode(mode, role = null) {
     const loginForm = document.getElementById('auth-login-form');
     const regForm = document.getElementById('auth-register-form');
+    const resetForm = document.getElementById('auth-reset-form');
+    const modeTabs = document.querySelector('.auth-mode-tabs');
+    const googleBox = document.getElementById('google-signin-section');
+    const isReset = mode === 'reset';
+
     document.querySelectorAll('.auth-mode-tab').forEach(tab => {
         tab.classList.toggle('active', tab.getAttribute('data-auth-mode') === mode);
     });
+    if (modeTabs) modeTabs.classList.toggle('hidden', isReset);
+    if (googleBox) {
+        const cfg = typeof window.getAtlasAuthConfig === 'function' ? window.getAtlasAuthConfig() : null;
+        googleBox.classList.toggle('hidden', isReset || !(cfg && cfg.googleEnabled && cfg.googleClientId));
+    }
     if (loginForm) loginForm.classList.toggle('hidden', mode !== 'login');
     if (regForm) regForm.classList.toggle('hidden', mode !== 'register');
+    if (resetForm) resetForm.classList.toggle('hidden', !isReset);
+
     if (mode === 'register') {
         setRegisterRole(role || selectedRegisterRole);
-    } else {
+    } else if (mode === 'login') {
         setLoginRole(role || selectedLoginRole);
+    } else if (isReset) {
+        const smtpNotice = document.getElementById('auth-reset-smtp-notice');
+        const cfg = typeof window.getAtlasAuthConfig === 'function' ? window.getAtlasAuthConfig() : null;
+        if (smtpNotice) {
+            if (cfg && cfg.smtpEnabled === false) {
+                smtpNotice.textContent = 'Aviso: El envío automático SMTP no está activo aún en este servidor (SMTP_ENABLED=false). Para enviar códigos reales al correo de respaldo, el administrador debe activar una cuenta Gmail/Brevo gratuita en .env.';
+                smtpNotice.classList.remove('hidden');
+            } else {
+                smtpNotice.classList.add('hidden');
+            }
+        }
     }
+
     const errL = document.getElementById('auth-login-error');
     const errR = document.getElementById('auth-register-error');
+    const fbReset = document.getElementById('auth-reset-feedback');
     if (errL) errL.classList.add('hidden');
     if (errR) errR.classList.add('hidden');
+    if (fbReset) fbReset.classList.add('hidden');
+    if (window.lucide) lucide.createIcons();
 }
 
 async function renderProfileModalView() {
@@ -6083,6 +6110,7 @@ function initAuthSystem() {
             const displayName = document.getElementById('reg-display-name').value.trim();
             const username = document.getElementById('reg-username').value.trim();
             const email = document.getElementById('reg-email') ? document.getElementById('reg-email').value.trim() : '';
+            const recoveryEmail = document.getElementById('reg-recovery-email') ? document.getElementById('reg-recovery-email').value.trim() : '';
             const profileType = document.getElementById('reg-profile-type').value;
             const country = document.getElementById('reg-country') ? document.getElementById('reg-country').value.trim() : '';
             const roleCode = document.getElementById('reg-role-code') ? document.getElementById('reg-role-code').value.trim() : '';
@@ -6095,6 +6123,7 @@ function initAuthSystem() {
                     displayName,
                     username,
                     email,
+                    recoveryEmail,
                     profileType,
                     country,
                     role: selectedRegisterRole,
@@ -6110,6 +6139,92 @@ function initAuthSystem() {
             } else if (errEl) {
                 errEl.textContent = (res && res.error) || 'No se pudo completar el registro.';
                 errEl.classList.remove('hidden');
+            }
+        });
+    }
+
+    const btnForgot = document.getElementById('btn-forgot-password');
+    const btnBackToLogin = document.getElementById('btn-back-to-login');
+    const btnRequestResetCode = document.getElementById('btn-request-reset-code');
+    const resetForm = document.getElementById('auth-reset-form');
+
+    if (btnForgot) {
+        btnForgot.addEventListener('click', () => {
+            const loginUser = document.getElementById('login-username')?.value.trim() || '';
+            const resetIdInput = document.getElementById('reset-identifier');
+            if (resetIdInput && loginUser && !resetIdInput.value) {
+                resetIdInput.value = loginUser;
+            }
+            setAuthModalMode('reset');
+        });
+    }
+
+    if (btnBackToLogin) {
+        btnBackToLogin.addEventListener('click', () => setAuthModalMode('login'));
+    }
+
+    if (btnRequestResetCode) {
+        btnRequestResetCode.addEventListener('click', async () => {
+            const fb = document.getElementById('auth-reset-feedback');
+            const identifier = document.getElementById('reset-identifier')?.value.trim() || '';
+            if (fb) fb.classList.add('hidden');
+            if (identifier.length < 3) {
+                if (fb) {
+                    fb.textContent = 'Ingresa tu nombre de usuario o correo para enviar el código.';
+                    fb.className = 'auth-feedback-error';
+                    fb.classList.remove('hidden');
+                }
+                return;
+            }
+            btnRequestResetCode.disabled = true;
+            const res = await apiRequest(`${API_BASE}/auth/password-reset/request`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ identifier })
+            });
+            btnRequestResetCode.disabled = false;
+            if (fb) {
+                fb.textContent = (res && (res.message || res.error)) || 'No se pudo procesar la solicitud.';
+                fb.className = (res && res.success) ? 'auth-feedback-success' : 'auth-feedback-error';
+                fb.classList.remove('hidden');
+            }
+        });
+    }
+
+    if (resetForm) {
+        resetForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const fb = document.getElementById('auth-reset-feedback');
+            if (fb) fb.classList.add('hidden');
+            const identifier = document.getElementById('reset-identifier')?.value.trim() || '';
+            const code = document.getElementById('reset-code')?.value.trim() || '';
+            const newPassword = document.getElementById('reset-new-password')?.value || '';
+            const confirmPassword = document.getElementById('reset-new-password-confirm')?.value || '';
+
+            if (newPassword !== confirmPassword) {
+                if (fb) {
+                    fb.textContent = 'Las contraseñas nuevas no coinciden.';
+                    fb.className = 'auth-feedback-error';
+                    fb.classList.remove('hidden');
+                }
+                return;
+            }
+
+            const res = await apiRequest(`${API_BASE}/auth/password-reset/confirm`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ identifier, code, newPassword })
+            });
+            if (res && res.success) {
+                resetForm.reset();
+                setAuthModalMode('login');
+                const loginInput = document.getElementById('login-username');
+                if (loginInput && identifier) loginInput.value = identifier;
+                showMapTopoBadge('Contraseña actualizada. Inicia sesión con tu nueva clave.', 3600);
+            } else if (fb) {
+                fb.textContent = (res && res.error) || 'No se pudo restablecer la contraseña.';
+                fb.className = 'auth-feedback-error';
+                fb.classList.remove('hidden');
             }
         });
     }
