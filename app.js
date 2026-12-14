@@ -366,8 +366,24 @@ function initLeafletMap() {
     pointLocationOnMap(-13.1631, -72.5450, "Cusco / Machu Picchu, Perú");
 
     setTimeout(() => {
-        if (map) map.invalidateSize();
+        if (map) map.invalidateSize({ animate: false });
     }, 250);
+
+    // Recalcula dimensiones del mapa ante cualquier cambio de tamaño del contenedor o ventana
+    if (typeof ResizeObserver === 'function') {
+        if (window._atlasMapResizeObserver) {
+            window._atlasMapResizeObserver.disconnect();
+        }
+        let resizeRafId = 0;
+        window._atlasMapResizeObserver = new ResizeObserver(() => {
+            if (!map) return;
+            if (resizeRafId) cancelAnimationFrame(resizeRafId);
+            resizeRafId = requestAnimationFrame(() => {
+                if (map) map.invalidateSize({ animate: false });
+            });
+        });
+        window._atlasMapResizeObserver.observe(mapContainer);
+    }
 }
 
 function orient2D(a, b, c) {
@@ -3765,14 +3781,24 @@ function toggleSidebarWidth() {
     applySidebarWidth(targetWidth, true);
 }
 
-function applySidebarWidth(widthPx, smooth = true) {
+function applySidebarWidth(widthPx, smooth = true, persist = true) {
     if (!categoryPanel) return;
-    const maxAllowed = Math.min(window.innerWidth - 120, 850);
-    const clampedWidth = Math.max(280, Math.min(widthPx, maxAllowed));
+    const railEl = document.querySelector('.icon-rail');
+    const railWidth = railEl ? railEl.offsetWidth : 68;
+    const isSmallViewport = window.innerWidth <= 680;
+    const minAllowed = isSmallViewport ? 220 : 260;
+    const reserveMapPx = isSmallViewport ? 24 : 160;
+    const maxAllowed = Math.max(minAllowed, Math.min(window.innerWidth - railWidth - reserveMapPx, 850));
+    const clampedWidth = Math.max(minAllowed, Math.min(widthPx, maxAllowed));
 
     categoryPanel.style.transition = smooth ? 'width 0.25s cubic-bezier(0.16, 1, 0.3, 1)' : 'none';
     categoryPanel.style.width = `${clampedWidth}px`;
-    localStorage.setItem('atlas_sidebar_width', clampedWidth);
+    if (persist) {
+        localStorage.setItem('atlas_sidebar_width', clampedWidth);
+    }
+    if (map) {
+        setTimeout(() => map.invalidateSize({ animate: false }), smooth ? 260 : 20);
+    }
 
     updateSidebarButtonsUI();
     repositionActiveFilterPopover();
@@ -3899,10 +3925,25 @@ function initNavigation() {
         });
     }
 
-    try {
-        const savedWidth = localStorage.getItem('atlas_sidebar_width');
-        if (savedWidth) applySidebarWidth(parseInt(savedWidth, 10), false);
-    } catch (e) { }
+    const syncResponsiveViewportLayout = () => {
+        try {
+            const savedWidth = localStorage.getItem('atlas_sidebar_width');
+            if (savedWidth) {
+                const parsedWidth = parseInt(savedWidth, 10);
+                if (Number.isFinite(parsedWidth)) {
+                    applySidebarWidth(parsedWidth, false, false);
+                }
+            }
+        } catch (e) { }
+        if (map) {
+            requestAnimationFrame(() => {
+                if (map) map.invalidateSize({ animate: false });
+            });
+        }
+    };
+
+    syncResponsiveViewportLayout();
+    window.addEventListener('resize', syncResponsiveViewportLayout);
 
     if (sidebarResizer && categoryPanel) {
         let isDragging = false;
@@ -3927,7 +3968,7 @@ function initNavigation() {
                 ? window.innerWidth - e.clientX - railWidth
                 : e.clientX - railWidth;
 
-            applySidebarWidth(targetWidth, false);
+            applySidebarWidth(targetWidth, false, false);
 
             if (resizerBadge) {
                 const currentW = Math.round(parseFloat(categoryPanel.style.width) || targetWidth);
@@ -3944,8 +3985,8 @@ function initNavigation() {
 
             if (resizerBadge) resizerBadge.textContent = '↔ Ajustar ancho';
 
-            applySidebarWidth(categoryPanel.offsetWidth || 380, true);
-            if (map) map.invalidateSize();
+            applySidebarWidth(categoryPanel.offsetWidth || 380, true, true);
+            if (map) map.invalidateSize({ animate: false });
         };
 
         sidebarResizer.addEventListener('pointerdown', onPointerDown);
