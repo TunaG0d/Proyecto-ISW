@@ -61,7 +61,7 @@ class SmtpEmailChannel(NotificationChannel):
         except ValueError:
             port = 587
         user = os.environ.get("SMTP_USER", "").strip()
-        password = os.environ.get("SMTP_PASSWORD", "").strip()
+        password = os.environ.get("SMTP_PASSWORD", "").strip().replace(" ", "")
         sender = os.environ.get("SMTP_FROM", user).strip() or user
         use_ssl = os.environ.get("SMTP_USE_SSL", "").strip().lower() in ("1", "true", "yes", "on") or port == 465
         return host, port, user, password, sender, use_ssl
@@ -70,8 +70,10 @@ class SmtpEmailChannel(NotificationChannel):
         host, port, user, password, _sender, use_ssl = self._smtp_settings()
         smtp_cls = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
         smtp = smtp_cls(host, port, timeout=8)
+        smtp.ehlo()
         if not use_ssl and smtp.has_extn("starttls"):
             smtp.starttls()
+            smtp.ehlo()
         if password:
             smtp.login(user, password)
         return smtp

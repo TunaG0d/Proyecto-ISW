@@ -313,6 +313,75 @@ class ProfileAndGoogleAuthTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(new_login["user"]["username"], "recupera_test")
 
+    def test_05_smtp_ehlo_starttls_handshake_order(self):
+        """Verifica que SmtpEmailChannel ejecute EHLO antes de consultar has_extn('starttls')."""
+        from services.notifications import SmtpEmailChannel
+
+        calls = []
+
+        class FakeSmtp:
+            def __init__(self, host, port, timeout=8):
+                self._ehlo_done = False
+                self._tls_done = False
+                calls.append(("init", host, port))
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def ehlo(self):
+                self._ehlo_done = True
+                calls.append(("ehlo", self._tls_done))
+
+            def has_extn(self, name):
+                # Igual que smtplib real: solo conoce extensiones tras ehlo()
+                return self._ehlo_done and name == "starttls"
+
+            def starttls(self):
+                self._tls_done = True
+                calls.append(("starttls",))
+
+            def login(self, user, pwd):
+                if not self._tls_done:
+                    raise RuntimeError("STARTTLS required before AUTH")
+                calls.append(("login", user, pwd))
+
+            def send_message(self, msg):
+                calls.append(("send_message", msg["To"]))
+
+        with patch.dict(
+            os.environ,
+            {
+                "SMTP_ENABLED": "true",
+                "SMTP_HOST": "smtp.gmail.com",
+                "SMTP_PORT": "587",
+                "SMTP_USER": "atlas@example.org",
+                "SMTP_PASSWORD": "abcd efgh ijkl mnop",
+                "SMTP_FROM": "atlas@example.org",
+            },
+            clear=False,
+        ):
+            with patch("services.notifications.smtplib.SMTP", FakeSmtp):
+                ok, err = SmtpEmailChannel().send_transactional_email(
+                    "respaldo@example.org",
+                    "Asunto prueba",
+                    "Cuerpo prueba",
+                )
+        self.assertTrue(ok, err)
+        self.assertEqual(
+            calls,
+            [
+                ("init", "smtp.gmail.com", 587),
+                ("ehlo", False),
+                ("starttls",),
+                ("ehlo", True),
+                ("login", "atlas@example.org", "abcdefghijklmnop"),
+                ("send_message", "respaldo@example.org"),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
