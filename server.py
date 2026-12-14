@@ -117,7 +117,29 @@ VALID_PROFILE_TYPES = (
     "Público General",
 )
 VALID_ROLES = ("user", "moderator", "owner")
+ROLE_POWER = {"user": 1, "moderator": 2, "owner": 3}
 VALID_NAME_DISPLAY_MODES = ("display_name", "username")
+
+
+def can_actor_manage_content(cursor, actor_user, target_user_id, fallback_role: str = "user") -> bool:
+    """Aplica jerarquía estricta (owner > moderator > user), permitiendo siempre gestionar lo propio."""
+    if not actor_user:
+        return False
+    actor_role = (actor_user.get("role") or "user").strip().lower()
+    if actor_role == "owner":
+        return True
+    if target_user_id is not None and int(target_user_id) == int(actor_user["id"]):
+        return True
+    if actor_role != "moderator":
+        return False
+
+    target_role = (fallback_role or "user").strip().lower()
+    if target_user_id is not None:
+        cursor.execute("SELECT role FROM users WHERE id = ?", (int(target_user_id),))
+        urow = cursor.fetchone()
+        if urow and urow["role"]:
+            target_role = str(urow["role"]).strip().lower()
+    return ROLE_POWER.get(actor_role, 1) > ROLE_POWER.get(target_role, 1)
 
 
 def get_public_user_label(username: str, display_name: str, name_display_mode: str = "display_name") -> str:
@@ -1078,7 +1100,7 @@ def serialize_songs_with_relations(cursor, rows, current_user=None):
         u_placeholders = ",".join("?" for _ in submitter_ids)
         cursor.execute(
             f"""
-            SELECT id, username, display_name, profile_type, country, is_contributor, name_display_mode, is_verified
+            SELECT id, username, display_name, profile_type, country, is_contributor, name_display_mode, is_verified, role
             FROM users
             WHERE id IN ({u_placeholders})
             """,
@@ -1093,6 +1115,7 @@ def serialize_songs_with_relations(cursor, rows, current_user=None):
                 "isContributor": bool(urow[5]),
                 "nameDisplayMode": urow[6] or "display_name",
                 "isVerified": bool(urow[7]),
+                "role": urow[8] or "user",
             }
 
     serialized = []
@@ -1175,6 +1198,10 @@ def serialize_songs_with_relations(cursor, rows, current_user=None):
             "submittedByVerified": (
                 submitters_by_id[r['submitted_by_user_id']]['isVerified']
                 if r['submitted_by_user_id'] in submitters_by_id else False
+            ),
+            "submittedByRole": (
+                submitters_by_id[r['submitted_by_user_id']]['role']
+                if r['submitted_by_user_id'] in submitters_by_id else 'user'
             ),
             "createdAt": r['created_at'],
         })
@@ -1318,6 +1345,17 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             }, status=403)
             return None
         return user
+
+    def _check_content_hierarchy(self, cursor, conn, actor, target_user_id, fallback_role: str = "user") -> bool:
+        """Verifica jerarquía sobre contenido ajeno; cierra conexión y responde 403 si no tiene rango."""
+        if can_actor_manage_content(cursor, actor, target_user_id, fallback_role=fallback_role):
+            return True
+        conn.close()
+        self.send_json_response({
+            "success": False,
+            "error": "No tienes jerarquía suficiente para modificar o eliminar contenido de ese rol."
+        }, status=403)
+        return False
 
     def do_GET(self):
         parsed = urlparse(self.path)
@@ -2221,7 +2259,9 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         old_status = existing['status']
         old_note = existing['moderation_note'] or ''
 
-        # Un moderador no puede revertir decisiones tomadas por el propietario
+        # Un moderador no puede revertir decisiones tomadas por el propietario ni moderar aportes de rango >=
+        if not self._check_content_hierarchy(cursor, conn, user, existing['submitted_by_user_id']):
+            return
         if user['role'] != 'owner' and old_status in ('deleted', 'rejected', 'hidden'):
             cursor.execute("""
                 SELECT actor_role FROM activity_logs
@@ -2278,7 +2318,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         self.send_json_response({"success": True, "message": f"Canción {labels[status]} correctamente."})
 
     def handle_update_song(self, song_id, body):
-        user = self.require_auth(('moderator', 'owner'))
+        user = self.require_auth(('user', 'moderator', 'owner'))
         if not user:
             return
 
@@ -2291,6 +2331,9 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json_response({"success": False, "error": "Canción no encontrada"}, status=404)
             return
 
+        if not self._check_content_hierarchy(cursor, conn, user, existing['submitted_by_user_id']):
+            return
+
         def pick(key, col):
             return body[key].strip() if key in body and isinstance(body[key], str) else (body[key] if key in body else existing[col])
 
@@ -2298,11 +2341,12 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         resolved_tags = None
         if 'tagCodes' in body or 'axes' in body or 'tags' in body:
             req_tags, _ = collect_requested_tag_items(body)
+            allow_auto = bool(body.get('autoCreateTags', True)) and user['role'] in ('moderator', 'owner')
             resolved_tags, _ = resolve_tags_for_submission(
                 cursor,
                 req_tags,
                 user_role=user['role'],
-                allow_auto_create=bool(body.get('autoCreateTags', True)),
+                allow_auto_create=allow_auto,
                 user_id=user['id'],
             )
             if resolved_tags:
@@ -2403,8 +2447,8 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         self.send_json_response({"success": True, "message": "Contribución actualizada y registrada en auditoría."})
 
     def handle_delete_song(self, song_id):
-        # Soft-delete reversible por Moderador u Owner: conserva snapshot en auditoría y permite restaurar
-        user = self.require_auth(('moderator', 'owner'))
+        # Soft-delete reversible por autor, Moderador u Owner respetando jerarquía
+        user = self.require_auth(('user', 'moderator', 'owner'))
         if not user:
             return
 
@@ -2415,6 +2459,8 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         if not existing:
             conn.close()
             self.send_json_response({"success": False, "error": "Canción no encontrada"}, status=404)
+            return
+        if not self._check_content_hierarchy(cursor, conn, user, existing['submitted_by_user_id']):
             return
 
         prev_status = existing['status']
@@ -2621,12 +2667,9 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json_response({"success": False, "error": "Comentario no encontrado"}, status=404)
             return
 
-        is_staff = user['role'] in ('moderator', 'owner')
-        is_author = row['user_id'] is not None and row['user_id'] == user['id']
-        if not (is_staff or is_author):
-            conn.close()
-            self.send_json_response({"success": False, "error": "No tienes permisos para eliminar este comentario."}, status=403)
+        if not self._check_content_hierarchy(cursor, conn, user, row['user_id']):
             return
+        is_author = row['user_id'] is not None and row['user_id'] == user['id']
 
         cursor.execute("SELECT title FROM songs WHERE id = ?", (row['song_id'],))
         srow = cursor.fetchone()
@@ -3797,7 +3840,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         cursor = conn.cursor()
 
         sql = """
-            SELECT l.*, u.username AS u_username, u.display_name AS u_display_name, u.name_display_mode AS u_name_mode
+            SELECT l.*, u.username AS u_username, u.display_name AS u_display_name, u.name_display_mode AS u_name_mode, u.role AS u_role
             FROM library_items l
             LEFT JOIN users u ON u.id = l.submitted_by_user_id
             WHERE 1=1
@@ -3828,7 +3871,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         items = []
         for r in rows:
             pub_name = get_public_user_label(r['u_username'], r['u_display_name'], r['u_name_mode']) if r['u_username'] else r['submitted_by_name']
-            items.append(serialize_library_row(r, pub_name))
+            items.append(serialize_library_row(r, pub_name, r['u_role'] or 'user'))
         conn.close()
         self.send_json_response({"success": True, "items": items})
 
@@ -4000,6 +4043,8 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             conn.close()
             self.send_json_response({"success": False, "error": "Publicación no encontrada."}, status=404)
             return
+        if not self._check_content_hierarchy(cursor, conn, actor, existing['submitted_by_user_id']):
+            return
         cursor.execute("UPDATE library_items SET status = ?, moderation_note = ? WHERE id = ?", (new_status, note, item_id))
         if existing['submitted_by_user_id']:
             lib_labels = {
@@ -4035,9 +4080,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             conn.close()
             self.send_json_response({"success": False, "error": "Publicación no encontrada."}, status=404)
             return
-        if actor['role'] not in ('moderator', 'owner') and int(row['submitted_by_user_id'] or 0) != int(actor['id']):
-            conn.close()
-            self.send_json_response({"success": False, "error": "No tienes permisos para eliminar esta publicación."}, status=403)
+        if not self._check_content_hierarchy(cursor, conn, actor, row['submitted_by_user_id']):
             return
         stored_name = row['stored_filename']
         cursor.execute("DELETE FROM library_items WHERE id = ?", (item_id,))
@@ -4369,6 +4412,8 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             conn.close()
             self.send_json_response({"success": False, "error": "Hilo no encontrado."}, status=404)
             return
+        if not self._check_content_hierarchy(cursor, conn, actor, t['author_user_id'], t['author_role'] or 'user'):
+            return
         status_val = body.get('status', t['status'])
         if status_val not in ('approved', 'hidden'):
             status_val = t['status']
@@ -4389,9 +4434,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             conn.close()
             self.send_json_response({"success": False, "error": "Hilo no encontrado."}, status=404)
             return
-        if actor['role'] not in ('moderator', 'owner') and int(t['author_user_id'] or 0) != int(actor['id']):
-            conn.close()
-            self.send_json_response({"success": False, "error": "Sin permisos para eliminar este hilo."}, status=403)
+        if not self._check_content_hierarchy(cursor, conn, actor, t['author_user_id'], t['author_role'] or 'user'):
             return
         cursor.execute("DELETE FROM forum_threads WHERE id = ?", (thread_id,))
         conn.commit()
@@ -4410,9 +4453,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             conn.close()
             self.send_json_response({"success": False, "error": "Respuesta no encontrada."}, status=404)
             return
-        if actor['role'] not in ('moderator', 'owner') and int(p['author_user_id'] or 0) != int(actor['id']):
-            conn.close()
-            self.send_json_response({"success": False, "error": "Sin permisos para eliminar esta respuesta."}, status=403)
+        if not self._check_content_hierarchy(cursor, conn, actor, p['author_user_id'], p['author_role'] or 'user'):
             return
         cursor.execute("DELETE FROM forum_posts WHERE id = ?", (post_id,))
         conn.commit()

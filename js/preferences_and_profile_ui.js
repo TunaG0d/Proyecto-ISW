@@ -381,6 +381,16 @@
             const fb = document.getElementById('profile-edit-feedback');
             if (fb) fb.classList.add('hidden');
 
+            const ok = typeof window.askConfirmation === 'function'
+                ? await window.askConfirmation({
+                    title: '¿Guardar cambios en tu perfil?',
+                    message: 'Tu nombre público, país y cargo se actualizarán en toda la plataforma.',
+                    confirmLabel: 'Guardar cambios',
+                    variant: 'primary',
+                })
+                : { confirmed: window.confirm('¿Guardar cambios en tu perfil?') };
+            if (!ok || !ok.confirmed) return;
+
             const payload = {
                 displayName: document.getElementById('edit-profile-display-name')?.value.trim() || '',
                 country: document.getElementById('edit-profile-country')?.value.trim() || '',

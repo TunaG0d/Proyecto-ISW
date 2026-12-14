@@ -390,6 +390,94 @@ class CommunityDeployAndSecurityTests(unittest.TestCase):
         self.assertEqual(st_zero, 200)
         self.assertEqual(after_zero["unreadCount"], 0)
 
+    def test_07_role_hierarchy_enforced_across_deletes_and_edits(self):
+        user_token = self.login_as("docente", "docente123")
+        mod_token = self.login_as("moderador", "mod123")
+        owner_token = self.login_as("owner", "owner123")
+
+        # 1) Owner publica canción, comentario, recurso de Biblioteca e hilo/respuesta de Foro
+        st_osong, osong = self.request_json("/api/songs", "POST", {
+            "title": "Tema Oficial del Propietario",
+            "artist": "Autor Owner",
+            "ytLink": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "context": "Canción de referencia institucional creada por Owner.",
+            "lat": -33.45,
+            "lng": -70.65,
+            "tagCodes": ["REL_HABITAR"],
+        }, token=owner_token)
+        self.assertEqual(st_osong, 201)
+        osong_id = osong["songId"]
+
+        st_ocmt, ocmt = self.request_json(f"/api/songs/{osong_id}/comments", "POST", {
+            "content": "Nota oficial del Propietario.",
+        }, token=owner_token)
+        self.assertEqual(st_ocmt, 201)
+        ocmt_id = ocmt["commentId"]
+
+        st_olib, olib = self.request_json("/api/library", "POST", {
+            "title": "Documento del Propietario",
+            "authors": "Propietario",
+            "summary": "Publicación oficial de prueba para validar jerarquía de borrado.",
+            "externalUrl": "https://example.org/owner-doc",
+        }, token=owner_token)
+        self.assertEqual(st_olib, 201)
+        olib_id = olib["item"]["id"]
+
+        st_othread, othread = self.request_json("/api/forum/threads", "POST", {
+            "title": "Hilo del Propietario",
+            "body": "Debate oficial creado por el Owner.",
+        }, token=owner_token)
+        self.assertEqual(st_othread, 201)
+        othread_id = othread["threadId"]
+
+        # Moderador NO puede editar, moderar ni eliminar contenido del Owner -> 403
+        st, _ = self.request_json(f"/api/songs/{osong_id}", "PUT", {"title": "Editado por Mod"}, token=mod_token)
+        self.assertEqual(st, 403)
+        st, _ = self.request_json(f"/api/songs/{osong_id}/moderate", "PUT", {"status": "hidden"}, token=mod_token)
+        self.assertEqual(st, 403)
+        st, _ = self.request_json(f"/api/songs/{osong_id}", "DELETE", token=mod_token)
+        self.assertEqual(st, 403)
+        st, _ = self.request_json(f"/api/comments/{ocmt_id}", "DELETE", token=mod_token)
+        self.assertEqual(st, 403)
+        st, _ = self.request_json(f"/api/library/{olib_id}/moderate", "PUT", {"status": "hidden"}, token=mod_token)
+        self.assertEqual(st, 403)
+        st, _ = self.request_json(f"/api/library/{olib_id}", "DELETE", token=mod_token)
+        self.assertEqual(st, 403)
+        st, _ = self.request_json(f"/api/forum/threads/{othread_id}/moderate", "PUT", {"status": "hidden"}, token=mod_token)
+        self.assertEqual(st, 403)
+        st, _ = self.request_json(f"/api/forum/threads/{othread_id}", "DELETE", token=mod_token)
+        self.assertEqual(st, 403)
+
+        # 2) Usuario común SÍ puede editar y borrar su propia canción, pero NO la del Owner
+        st_usong, usong = self.request_json("/api/songs", "POST", {
+            "title": "Aporte Propio Usuario",
+            "artist": "Docente",
+            "ytLink": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "context": "Prueba de edición y borrado propio del usuario.",
+            "lat": -33.46,
+            "lng": -70.64,
+            "tagCodes": ["REL_HABITAR"],
+        }, token=user_token)
+        self.assertEqual(st_usong, 201)
+        usong_id = usong["songId"]
+
+        st, _ = self.request_json(f"/api/songs/{osong_id}", "DELETE", token=user_token)
+        self.assertEqual(st, 403)
+        st, _ = self.request_json(f"/api/songs/{usong_id}", "PUT", {"title": "Aporte Editado por Autor"}, token=user_token)
+        self.assertEqual(st, 200)
+        st, _ = self.request_json(f"/api/songs/{usong_id}", "DELETE", token=user_token)
+        self.assertEqual(st, 200)
+
+        # 3) Owner SÍ puede eliminar cualquier elemento
+        st, _ = self.request_json(f"/api/comments/{ocmt_id}", "DELETE", token=owner_token)
+        self.assertEqual(st, 200)
+        st, _ = self.request_json(f"/api/library/{olib_id}", "DELETE", token=owner_token)
+        self.assertEqual(st, 200)
+        st, _ = self.request_json(f"/api/forum/threads/{othread_id}", "DELETE", token=owner_token)
+        self.assertEqual(st, 200)
+        st, _ = self.request_json(f"/api/songs/{osong_id}", "DELETE", token=owner_token)
+        self.assertEqual(st, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

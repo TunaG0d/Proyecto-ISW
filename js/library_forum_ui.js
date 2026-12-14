@@ -277,18 +277,20 @@
                </a>`
             : '';
 
-        const canDelete = staff || (user && Number(user.id) === Number(item.submittedByUserId));
+        const canManage = typeof window.canCurrentUserManageItem === 'function'
+            ? window.canCurrentUserManageItem(item.submittedByUserId, item.submittedByRole || 'user')
+            : (staff || (user && Number(user.id) === Number(item.submittedByUserId)));
         const modControls = [];
-        if (staff && item.status !== 'approved') {
+        if (staff && canManage && item.status !== 'approved') {
             modControls.push(`<button type="button" class="btn-mod-approve" onclick="moderateLibraryItemAction(${item.id}, 'approved')"><i data-lucide="check"></i> Aprobar</button>`);
         }
-        if (staff && item.status === 'approved') {
+        if (staff && canManage && item.status === 'approved') {
             modControls.push(`<button type="button" class="btn-mod-hide" onclick="moderateLibraryItemAction(${item.id}, 'hidden')"><i data-lucide="eye-off"></i> Ocultar</button>`);
         }
-        if (staff && item.status === 'pending') {
+        if (staff && canManage && item.status === 'pending') {
             modControls.push(`<button type="button" class="btn-mod-reject" onclick="moderateLibraryItemAction(${item.id}, 'rejected')"><i data-lucide="x"></i> Rechazar</button>`);
         }
-        if (canDelete) {
+        if (canManage) {
             modControls.push(`<button type="button" class="btn-mod-delete" onclick="deleteLibraryItemAction(${item.id})"><i data-lucide="trash-2"></i> Eliminar</button>`);
         }
 
@@ -399,18 +401,55 @@
         }
     }
 
+    async function confirmWorkspaceAction(opts) {
+        if (typeof window.askConfirmation === 'function') {
+            const res = await window.askConfirmation(opts);
+            return Boolean(res && res.confirmed);
+        }
+        return window.confirm(opts.message || opts.title || '¿Confirmas esta acción?');
+    }
+
     window.moderateLibraryItemAction = async function (itemId, status) {
+        const titles = {
+            approved: '¿Aprobar esta publicación?',
+            hidden: '¿Ocultar esta publicación?',
+            rejected: '¿Rechazar esta publicación?',
+        };
+        const confirmed = await confirmWorkspaceAction({
+            title: titles[status] || '¿Modificar estado de la publicación?',
+            message: 'Se actualizará su visibilidad en la Biblioteca de Investigaciones.',
+            confirmLabel: status === 'rejected' ? 'Rechazar' : (status === 'hidden' ? 'Ocultar' : 'Confirmar'),
+            variant: status === 'rejected' ? 'danger' : 'primary',
+        });
+        if (!confirmed) return;
+
         const res = await window.apiRequest(`/api/library/${itemId}/moderate`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ status }),
         });
-        if (res && res.success) window.loadLibraryWorkspace();
+        if (res && res.success) {
+            window.loadLibraryWorkspace();
+        } else if (res && res.error && typeof window.showMapTopoBadge === 'function') {
+            window.showMapTopoBadge(res.error, 3200);
+        }
     };
 
     window.deleteLibraryItemAction = async function (itemId) {
+        const confirmed = await confirmWorkspaceAction({
+            title: '¿Eliminar publicación de la Biblioteca?',
+            message: '¿Estás seguro de que deseas eliminar permanentemente esta publicación y su archivo adjunto?',
+            confirmLabel: 'Sí, eliminar',
+            variant: 'danger',
+        });
+        if (!confirmed) return;
+
         const res = await window.apiRequest(`/api/library/${itemId}`, { method: 'DELETE' });
-        if (res && res.success) window.loadLibraryWorkspace();
+        if (res && res.success) {
+            window.loadLibraryWorkspace();
+        } else if (res && res.error && typeof window.showMapTopoBadge === 'function') {
+            window.showMapTopoBadge(res.error, 3200);
+        }
     };
 
     // =========================================================================
@@ -605,7 +644,9 @@
         const user = getUser();
         const staff = isStaff();
         const effectivePinned = resolveEffectiveUserPinned(t, user);
-        const canDeleteThread = staff || (user && Number(user.id) === Number(t.authorUserId));
+        const canManageThread = typeof window.canCurrentUserManageItem === 'function'
+            ? window.canCurrentUserManageItem(t.authorUserId, t.authorRole || 'user')
+            : (staff || (user && Number(user.id) === Number(t.authorUserId)));
 
         const userActionsHtml = `
             <button type="button" class="ws-forum-action-btn ${effectivePinned ? 'is-pinned' : ''}" onclick="toggleForumPinAction(${t.id})">
@@ -616,13 +657,13 @@
             </button>
         `;
 
-        const staffControls = staff ? `
+        const staffControls = (staff && canManageThread) ? `
             <button type="button" class="btn-mod-hide" onclick="moderateForumThreadAction(${t.id}, { status: '${t.status === 'hidden' ? 'approved' : 'hidden'}' })">
                 <i data-lucide="${t.status === 'hidden' ? 'eye' : 'eye-off'}"></i> ${t.status === 'hidden' ? 'Mostrar' : 'Ocultar'}
             </button>
         ` : '';
 
-        const deleteThreadBtn = canDeleteThread
+        const deleteThreadBtn = canManageThread
             ? `<button type="button" class="btn-mod-delete" onclick="deleteForumThreadAction(${t.id})"><i data-lucide="trash-2"></i> Eliminar hilo</button>`
             : '';
 
@@ -670,7 +711,9 @@
             <div class="ws-posts-section">
                 <h3 class="ws-posts-heading">Respuestas (${posts.length})</h3>
                 ${posts.length === 0 ? '<p class="ws-empty-inline">Aún no hay respuestas. Sé la primera persona en aportar.</p>' : posts.map(p => {
-                    const canDelPost = staff || (user && Number(user.id) === Number(p.authorUserId));
+                    const canDelPost = typeof window.canCurrentUserManageItem === 'function'
+                        ? window.canCurrentUserManageItem(p.authorUserId, p.authorRole || 'user')
+                        : (staff || (user && Number(user.id) === Number(p.authorUserId)));
                     return `
                         <div class="ws-card ws-post-item">
                             <div class="ws-post-header">
@@ -877,24 +920,61 @@
     };
 
     window.moderateForumThreadAction = async function (threadId, payload) {
+        const willHide = payload && payload.status === 'hidden';
+        const confirmed = await confirmWorkspaceAction({
+            title: willHide ? '¿Ocultar este hilo del Foro?' : '¿Volver a mostrar este hilo?',
+            message: willHide
+                ? 'El tema dejará de mostrarse al público hasta que sea restaurado.'
+                : 'El tema volverá a ser visible para la comunidad.',
+            confirmLabel: willHide ? 'Ocultar hilo' : 'Mostrar hilo',
+            variant: willHide ? 'danger' : 'primary',
+        });
+        if (!confirmed) return;
+
         const res = await window.apiRequest(`/api/forum/threads/${threadId}/moderate`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload),
         });
-        if (res && res.success) window.loadForumWorkspace();
+        if (res && res.success) {
+            window.loadForumWorkspace();
+        } else if (res && res.error && typeof window.showMapTopoBadge === 'function') {
+            window.showMapTopoBadge(res.error, 3200);
+        }
     };
 
     window.deleteForumThreadAction = async function (threadId) {
+        const confirmed = await confirmWorkspaceAction({
+            title: '¿Eliminar este hilo de discusión?',
+            message: '¿Estás seguro? Se eliminará el tema completo junto con todas sus respuestas.',
+            confirmLabel: 'Sí, eliminar hilo',
+            variant: 'danger',
+        });
+        if (!confirmed) return;
+
         const res = await window.apiRequest(`/api/forum/threads/${threadId}`, { method: 'DELETE' });
         if (res && res.success) {
             activeThreadId = null;
             window.loadForumWorkspace();
+        } else if (res && res.error && typeof window.showMapTopoBadge === 'function') {
+            window.showMapTopoBadge(res.error, 3200);
         }
     };
 
     window.deleteForumPostAction = async function (postId) {
+        const confirmed = await confirmWorkspaceAction({
+            title: '¿Eliminar esta respuesta?',
+            message: '¿Estás seguro de que deseas eliminar esta respuesta del hilo?',
+            confirmLabel: 'Sí, eliminar',
+            variant: 'danger',
+        });
+        if (!confirmed) return;
+
         const res = await window.apiRequest(`/api/forum/posts/${postId}`, { method: 'DELETE' });
-        if (res && res.success) window.loadForumWorkspace();
+        if (res && res.success) {
+            window.loadForumWorkspace();
+        } else if (res && res.error && typeof window.showMapTopoBadge === 'function') {
+            window.showMapTopoBadge(res.error, 3200);
+        }
     };
 })();

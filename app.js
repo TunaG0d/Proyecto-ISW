@@ -252,6 +252,19 @@ function isOwnerUser() {
     return Boolean(currentUser && currentUser.role === 'owner');
 }
 
+// Regla jerárquica compartida: owner > moderator > user (cada cuenta siempre puede gestionar sus propios aportes)
+window.canCurrentUserManageItem = function (targetUserId, targetRole = 'user') {
+    if (!currentUser) return false;
+    if (currentUser.role === 'owner') return true;
+    if (targetUserId !== null && targetUserId !== undefined && Number(targetUserId) === Number(currentUser.id)) {
+        return true;
+    }
+    if (currentUser.role !== 'moderator') return false;
+    const rolePower = { user: 1, moderator: 2, owner: 3 };
+    const targetLevel = rolePower[(targetRole || 'user').toLowerCase()] || 1;
+    return rolePower.moderator > targetLevel;
+};
+
 function getRoleDisplayLabel(role) {
     if (role === 'owner') return 'Propietario (Owner)';
     if (role === 'moderator') return 'Moderador';
@@ -2635,6 +2648,17 @@ function selectSong(song, shouldFlyTo = true, openSongPanel = true, { pushHistor
                     </div>
                     <i data-lucide="chevron-right" class="shortcut-arrow"></i>
                 </button>
+
+                ${window.canCurrentUserManageItem(song.submittedByUserId, song.submittedByRole || 'user') ? `
+                    <div style="display:flex; gap:0.5rem; margin-top:0.2rem;">
+                        <button type="button" class="btn-mod-edit" style="flex:1; justify-content:center;" onclick="openEditSongModal(${song.id})">
+                            <i data-lucide="edit-3"></i> Editar canción
+                        </button>
+                        <button type="button" class="btn-mod-delete" style="flex:1; justify-content:center;" onclick="deleteSongPermanentAction(${song.id})">
+                            <i data-lucide="trash-2"></i> Eliminar canción
+                        </button>
+                    </div>
+                ` : ''}
             </div>
         </div>
     `;
@@ -3037,7 +3061,7 @@ async function loadSongComments(songId) {
 
     listEl.innerHTML = comments.map(c => {
         const isAuthor = Boolean(currentUser && c.userId && c.userId === currentUser.id);
-        const canDelete = isStaffUser() || isAuthor;
+        const canDelete = window.canCurrentUserManageItem(c.userId, c.authorSystemRole || 'user');
         const editBtnHtml = isAuthor
             ? `<button type="button" class="btn-edit-comment" onclick="startEditComment(${c.id}, ${songId})" title="Editar mi comentario"><i data-lucide="edit-2"></i></button>`
             : '';
@@ -4611,9 +4635,8 @@ function renderAdminList() {
         return;
     }
 
-    const canSoftDelete = isStaffUser();
-
     filtered.forEach(song => {
+        const canManageSong = window.canCurrentUserManageItem(song.submittedByUserId, song.submittedByRole || 'user');
         const isPending = song.status === 'pending';
         const isApproved = song.status === 'approved';
         const isHidden = song.status === 'hidden';
@@ -4628,35 +4651,35 @@ function renderAdminList() {
 
         const approveLabel = (isHidden || isDeleted) ? 'Restaurar' : (song.status === 'rejected' ? 'Re-aprobar' : 'Aprobar');
         const modButtons = [];
-        if (!isApproved) {
+        if (canManageSong && !isApproved) {
             modButtons.push(`
                 <button type="button" class="btn-mod-approve" onclick="moderateSongAction(${song.id}, 'approved')">
                     <i data-lucide="${(isHidden || isDeleted) ? 'rotate-ccw' : 'check'}"></i> ${approveLabel}
                 </button>
             `);
         }
-        if (isApproved) {
+        if (canManageSong && isApproved) {
             modButtons.push(`
                 <button type="button" class="btn-mod-hide" onclick="moderateSongAction(${song.id}, 'hidden')" title="Ocultar del mapa público sin eliminar la contribución">
                     <i data-lucide="eye-off"></i> Ocultar (Revisión)
                 </button>
             `);
         }
-        if (!isDeleted) {
+        if (canManageSong && !isDeleted) {
             modButtons.push(`
                 <button type="button" class="btn-mod-edit" onclick="openEditSongModal(${song.id})" title="Editar metadatos, coordenadas o letra">
                     <i data-lucide="edit-3"></i> Editar
                 </button>
             `);
         }
-        if (isPending || isHidden) {
+        if (canManageSong && (isPending || isHidden)) {
             modButtons.push(`
                 <button type="button" class="btn-mod-reject" onclick="moderateSongAction(${song.id}, 'rejected')">
                     <i data-lucide="x"></i> Rechazar
                 </button>
             `);
         }
-        if (canSoftDelete && !isDeleted) {
+        if (canManageSong && !isDeleted) {
             modButtons.push(`
                 <button type="button" class="btn-mod-delete" onclick="deleteSongPermanentAction(${song.id})" title="Eliminar contribución (queda registrada en el log y es reversible)">
                     <i data-lucide="trash-2"></i> Eliminar
@@ -4783,9 +4806,12 @@ window.moderateSongAction = async (id, status) => {
 };
 
 window.deleteSongPermanentAction = async (id) => {
-    if (!isStaffUser()) return;
     const song = songsDatabase.find(s => s.id === id);
     if (!song) return;
+    if (!window.canCurrentUserManageItem(song.submittedByUserId, song.submittedByRole || 'user')) {
+        showMapTopoBadge('No tienes permisos jerárquicos para eliminar esta contribución.', 3200);
+        return;
+    }
 
     const ok = await askConfirmation({
         title: `¿Eliminar "${song.title}"?`,
@@ -4806,6 +4832,9 @@ window.deleteSongPermanentAction = async (id) => {
         selectedSongId = null;
         const railSub = document.getElementById('rail-song-subnav');
         if (railSub) railSub.classList.add('hidden');
+        if (currentActiveTab === 'song') {
+            switchTab('search', { pushHistory: false });
+        }
     }
     saveSongs(songsDatabase);
     populateAdvancedFilterOptions();

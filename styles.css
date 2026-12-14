@@ -1648,6 +1648,11 @@ select:focus {
     animation: fadeIn 0.2s ease;
 }
 
+/* El diálogo de confirmación siempre se muestra encima de cualquier otro modal abierto */
+#confirm-action-modal {
+    z-index: 4500;
+}
+
 .modal-card {
     background: #181822;
     border: 1px solid var(--border-hover);

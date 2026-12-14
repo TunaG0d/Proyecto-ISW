@@ -459,6 +459,19 @@
     };
 
     window.toggleAdminTagActive = async function (tagId, nextActive) {
+        const actionLabel = nextActive ? 'reactivar' : 'desactivar';
+        const ok = typeof window.askConfirmation === 'function'
+            ? await window.askConfirmation({
+                title: `¿Deseas ${actionLabel} esta etiqueta?`,
+                message: nextActive
+                    ? 'La etiqueta volverá a estar disponible para clasificar canciones.'
+                    : 'La etiqueta dejará de ofrecerse al usuario en nuevas sumisiones.',
+                confirmLabel: nextActive ? 'Reactivar' : 'Desactivar',
+                variant: nextActive ? 'primary' : 'danger',
+            })
+            : { confirmed: window.confirm(`¿Deseas ${actionLabel} esta etiqueta?`) };
+        if (!ok || !ok.confirmed) return;
+
         const res = await window.apiRequest(`/api/tags/${tagId}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
@@ -471,6 +484,19 @@
     };
 
     window.reviewTagCandidate = async function (candId, action) {
+        const isApprove = action === 'approve';
+        const ok = typeof window.askConfirmation === 'function'
+            ? await window.askConfirmation({
+                title: isApprove ? '¿Aprobar candidato como etiqueta cerrada?' : '¿Descartar este candidato?',
+                message: isApprove
+                    ? 'Se agregará oficialmente al catálogo cerrado de etiquetas.'
+                    : 'El candidato se marcará como descartado.',
+                confirmLabel: isApprove ? 'Aprobar etiqueta' : 'Descartar',
+                variant: isApprove ? 'primary' : 'danger',
+            })
+            : { confirmed: window.confirm('¿Confirmas esta acción sobre el candidato?') };
+        if (!ok || !ok.confirmed) return;
+
         const res = await window.apiRequest(`/api/tags/candidates/${candId}/review`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },

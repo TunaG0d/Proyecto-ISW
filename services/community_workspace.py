@@ -312,7 +312,7 @@ def init_community_tables(cursor):
         )
 
 
-def serialize_library_row(r, public_author_name: str = None) -> dict:
+def serialize_library_row(r, public_author_name: str = None, author_role: str = "user") -> dict:
     """Convierte una fila de library_items al formato JSON de la API."""
     has_file = bool(r["stored_filename"])
     return {
@@ -332,6 +332,7 @@ def serialize_library_row(r, public_author_name: str = None) -> dict:
         "fileUrl": f"/api/library/{r['id']}/file" if has_file else "",
         "submittedByUserId": r["submitted_by_user_id"],
         "submittedByName": public_author_name or r["submitted_by_name"] or "",
+        "submittedByRole": author_role or "user",
         "status": r["status"],
         "moderationNote": r["moderation_note"] or "",
         "createdAt": r["created_at"],
