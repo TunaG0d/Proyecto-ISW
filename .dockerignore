@@ -1,0 +1,13 @@
+.git/
+__pycache__/
+*.pyc
+*.pyo
+*.bak
+.env
+database.db
+database.db-wal
+database.db-shm
+uploads/
+tests/
+docs/
+.pytest_cache/

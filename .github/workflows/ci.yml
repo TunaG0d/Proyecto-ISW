@@ -20,7 +20,7 @@ jobs:
 
       - name: Verificación estática de sintaxis
         run: |
-          python -m py_compile server.py services/taxonomy.py services/tag_suggester.py tests/test_api.py tests/test_taxonomy_and_suggester.py
+          python -m py_compile server.py services/taxonomy.py services/taxonomy_i18n.py services/tag_suggester.py services/seed_songs_catalog.py services/community_workspace.py services/notifications.py tests/test_api.py tests/test_taxonomy_and_suggester.py tests/test_profile_and_google_auth.py tests/test_community_and_deploy.py
 
       - name: Ejecutar suite de pruebas (unitarias, límites e integración SQLite)
         run: |

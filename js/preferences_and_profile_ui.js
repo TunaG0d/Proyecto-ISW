@@ -1,38 +1,165 @@
 /**
- * Módulo UI de temas visuales, accesibilidad, edición de perfil e ingreso con Google.
- * Complementa a app.js de manera desacoplada y sin dependencias externas obligatorias.
+ * Módulo UI de preferencias en JSON local, temas visuales, accesibilidad,
+ * edición de perfil e ingreso con Google Identity Services.
  */
 (function () {
-    const STORAGE_KEYS = {
+    const PREFS_JSON_KEY = 'atlas_user_preferences_v1';
+    const SESSION_PREFS_KEY = 'atlas_session_prefs_v1';
+    const LEGACY_KEYS = {
         theme: 'atlas_ui_theme',
         scale: 'atlas_ui_font_scale',
         reducedMotion: 'atlas_ui_reduced_motion',
         enhancedFocus: 'atlas_ui_enhanced_focus',
+        lang: 'atlas_taxonomy_lang',
     };
 
     const VALID_THEMES = ['dark', 'light', 'high-contrast'];
     const VALID_SCALES = ['100', '112', '125'];
+    const VALID_AREAS = ['map', 'library', 'forum'];
 
     let googleAuthConfig = null;
     let googleScriptRequested = false;
-    let googleRendered = false;
 
-    function getPrefTheme() {
-        const val = localStorage.getItem(STORAGE_KEYS.theme) || 'dark';
-        return VALID_THEMES.includes(val) ? val : 'dark';
+    function buildDefaultPrefs() {
+        return {
+            version: 1,
+            remember: null, // null = aún no decide, true = guardar en JSON local, false = solo esta visita
+            lang: (window.currentUiLang || 'es'),
+            theme: 'dark',
+            fontScale: '100',
+            reducedMotion: false,
+            enhancedFocus: false,
+            guestMode: false,
+            defaultArea: 'map',
+            updatedAt: null,
+        };
     }
 
-    function getPrefScale() {
-        const val = localStorage.getItem(STORAGE_KEYS.scale) || '100';
-        return VALID_SCALES.includes(val) ? val : '100';
+    function readRawJson(storage, key) {
+        try {
+            const raw = storage.getItem(key);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' ? parsed : null;
+        } catch (_err) {
+            return null;
+        }
     }
 
-    function getPrefBool(key) {
-        return localStorage.getItem(key) === '1';
+    function loadInitialPrefs() {
+        const defaults = buildDefaultPrefs();
+        const sessionSaved = readRawJson(sessionStorage, SESSION_PREFS_KEY);
+        const localSaved = readRawJson(localStorage, PREFS_JSON_KEY);
+        if (sessionSaved) {
+            return sanitizePrefs({ ...defaults, ...sessionSaved });
+        }
+        if (localSaved && localSaved.remember === true) {
+            return sanitizePrefs({ ...defaults, ...localSaved });
+        }
+        // Compatibilidad con claves previas si existían antes de la migración a JSON
+        const legacyTheme = localStorage.getItem(LEGACY_KEYS.theme);
+        const legacyScale = localStorage.getItem(LEGACY_KEYS.scale);
+        const legacyLang = localStorage.getItem(LEGACY_KEYS.lang);
+        if (legacyTheme || legacyScale || legacyLang) {
+            return sanitizePrefs({
+                ...defaults,
+                theme: legacyTheme || defaults.theme,
+                fontScale: legacyScale || defaults.fontScale,
+                reducedMotion: localStorage.getItem(LEGACY_KEYS.reducedMotion) === '1',
+                enhancedFocus: localStorage.getItem(LEGACY_KEYS.enhancedFocus) === '1',
+                lang: legacyLang || defaults.lang,
+            });
+        }
+        return defaults;
     }
+
+    function sanitizePrefs(obj) {
+        const base = buildDefaultPrefs();
+        const out = { ...base, ...(obj || {}) };
+        if (!VALID_THEMES.includes(out.theme)) out.theme = 'dark';
+        if (!VALID_SCALES.includes(String(out.fontScale))) out.fontScale = '100';
+        out.fontScale = String(out.fontScale);
+        out.reducedMotion = Boolean(out.reducedMotion);
+        out.enhancedFocus = Boolean(out.enhancedFocus);
+        out.guestMode = Boolean(out.guestMode);
+        if (!VALID_AREAS.includes(out.defaultArea)) out.defaultArea = 'map';
+        if (out.remember !== true && out.remember !== false) out.remember = null;
+        return out;
+    }
+
+    let currentPrefs = loadInitialPrefs();
+
+    function persistPrefsState() {
+        currentPrefs.updatedAt = new Date().toISOString();
+        try {
+            sessionStorage.setItem(SESSION_PREFS_KEY, JSON.stringify(currentPrefs));
+        } catch (_err) { }
+
+        if (currentPrefs.remember === true) {
+            try {
+                localStorage.setItem(PREFS_JSON_KEY, JSON.stringify(currentPrefs));
+                localStorage.setItem(LEGACY_KEYS.theme, currentPrefs.theme);
+                localStorage.setItem(LEGACY_KEYS.scale, currentPrefs.fontScale);
+                localStorage.setItem(LEGACY_KEYS.reducedMotion, currentPrefs.reducedMotion ? '1' : '0');
+                localStorage.setItem(LEGACY_KEYS.enhancedFocus, currentPrefs.enhancedFocus ? '1' : '0');
+                localStorage.setItem(LEGACY_KEYS.lang, currentPrefs.lang);
+            } catch (_err) { }
+        } else if (currentPrefs.remember === false) {
+            clearPersistentPrefsOnly();
+        }
+    }
+
+    function clearPersistentPrefsOnly() {
+        try {
+            localStorage.removeItem(PREFS_JSON_KEY);
+            Object.values(LEGACY_KEYS).forEach(k => localStorage.removeItem(k));
+        } catch (_err) { }
+    }
+
+    window.AtlasPrefs = {
+        getAll() {
+            return { ...currentPrefs };
+        },
+        update(patch) {
+            currentPrefs = sanitizePrefs({ ...currentPrefs, ...(patch || {}) });
+            persistPrefsState();
+            return this.getAll();
+        },
+        acceptRemember() {
+            currentPrefs.remember = true;
+            persistPrefsState();
+            return this.getAll();
+        },
+        declineRemember() {
+            currentPrefs.remember = false;
+            persistPrefsState();
+            return this.getAll();
+        },
+        forgetAll() {
+            clearPersistentPrefsOnly();
+            try {
+                sessionStorage.removeItem(SESSION_PREFS_KEY);
+            } catch (_err) { }
+            currentPrefs = buildDefaultPrefs();
+            applyAccessibilityPreferences();
+            return this.getAll();
+        },
+        exportJsonFile() {
+            const payload = JSON.stringify(this.getAll(), null, 2);
+            const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = 'atlas-preferencias.json';
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            URL.revokeObjectURL(url);
+        },
+    };
 
     window.isReducedMotionEnabled = function () {
-        return getPrefBool(STORAGE_KEYS.reducedMotion) ||
+        return currentPrefs.reducedMotion ||
             (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
     };
 
@@ -45,10 +172,10 @@
     };
 
     function applyAccessibilityPreferences() {
-        const theme = getPrefTheme();
-        const scale = getPrefScale();
-        const reduced = getPrefBool(STORAGE_KEYS.reducedMotion);
-        const enhancedFocus = getPrefBool(STORAGE_KEYS.enhancedFocus);
+        const theme = currentPrefs.theme;
+        const scale = currentPrefs.fontScale;
+        const reduced = currentPrefs.reducedMotion;
+        const enhancedFocus = currentPrefs.enhancedFocus;
 
         const root = document.documentElement;
         root.setAttribute('data-theme', theme);
@@ -57,22 +184,37 @@
         root.style.fontSize = `${scale}%`;
         root.style.colorScheme = theme === 'light' ? 'light' : 'dark';
 
-        document.querySelectorAll('#a11y-theme-options .a11y-choice-btn').forEach(btn => {
-            const active = btn.getAttribute('data-theme-choice') === theme;
+        document.querySelectorAll('#a11y-theme-options .a11y-choice-btn, [data-welcome-theme]').forEach(btn => {
+            const attr = btn.getAttribute('data-theme-choice') || btn.getAttribute('data-welcome-theme');
+            const active = attr === theme;
             btn.classList.toggle('active', active);
             btn.setAttribute('aria-pressed', active ? 'true' : 'false');
         });
-        document.querySelectorAll('#a11y-scale-options .a11y-choice-btn').forEach(btn => {
-            const active = btn.getAttribute('data-font-scale') === scale;
+        document.querySelectorAll('#a11y-scale-options .a11y-choice-btn, [data-welcome-scale]').forEach(btn => {
+            const attr = btn.getAttribute('data-font-scale') || btn.getAttribute('data-welcome-scale');
+            const active = attr === scale;
             btn.classList.toggle('active', active);
             btn.setAttribute('aria-pressed', active ? 'true' : 'false');
         });
 
         const rmCheck = document.getElementById('a11y-reduced-motion');
         const efCheck = document.getElementById('a11y-enhanced-focus');
+        const wRmCheck = document.getElementById('welcome-reduced-motion');
+        const wEfCheck = document.getElementById('welcome-enhanced-focus');
         if (rmCheck) rmCheck.checked = reduced;
         if (efCheck) efCheck.checked = enhancedFocus;
+        if (wRmCheck) wRmCheck.checked = reduced;
+        if (wEfCheck) wEfCheck.checked = enhancedFocus;
+
+        const statusBadge = document.getElementById('a11y-json-status');
+        if (statusBadge) {
+            statusBadge.textContent = currentPrefs.remember === true
+                ? 'Guardadas en JSON local de este navegador.'
+                : 'Modo temporal (solo para esta visita).';
+        }
     }
+
+    window.applyAccessibilityPreferences = applyAccessibilityPreferences;
 
     window.openAccessibilityModal = function () {
         const modal = document.getElementById('accessibility-modal');
@@ -87,18 +229,64 @@
         if (modal) modal.classList.add('hidden');
     }
 
+    function bindThemeAndScaleChoices() {
+        document.querySelectorAll('#a11y-theme-options .a11y-choice-btn, [data-welcome-theme]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const choice = btn.getAttribute('data-theme-choice') || btn.getAttribute('data-welcome-theme');
+                if (VALID_THEMES.includes(choice)) {
+                    window.AtlasPrefs.update({ theme: choice });
+                    applyAccessibilityPreferences();
+                }
+            });
+        });
+
+        document.querySelectorAll('#a11y-scale-options .a11y-choice-btn, [data-welcome-scale]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const scale = btn.getAttribute('data-font-scale') || btn.getAttribute('data-welcome-scale');
+                if (VALID_SCALES.includes(scale)) {
+                    window.AtlasPrefs.update({ fontScale: scale });
+                    applyAccessibilityPreferences();
+                }
+            });
+        });
+
+        ['a11y-reduced-motion', 'welcome-reduced-motion'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) {
+                el.addEventListener('change', () => {
+                    window.AtlasPrefs.update({ reducedMotion: el.checked });
+                    applyAccessibilityPreferences();
+                });
+            }
+        });
+
+        ['a11y-enhanced-focus', 'welcome-enhanced-focus'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) {
+                el.addEventListener('change', () => {
+                    window.AtlasPrefs.update({ enhancedFocus: el.checked });
+                    applyAccessibilityPreferences();
+                });
+            }
+        });
+    }
+
     function initAccessibilityControls() {
         applyAccessibilityPreferences();
+        bindThemeAndScaleChoices();
 
-        const btnRail = document.getElementById('btn-open-accessibility');
         const btnFloat = document.getElementById('floating-btn-a11y');
+        const btnTopbar = document.getElementById('topbar-btn-a11y');
         const btnClose = document.getElementById('btn-close-a11y-modal');
         const btnOk = document.getElementById('btn-close-a11y-ok');
         const btnReset = document.getElementById('btn-reset-a11y');
+        const btnExportJson = document.getElementById('btn-export-prefs-json');
+        const inpImportJson = document.getElementById('inp-import-prefs-json');
+        const btnForgetPrefs = document.getElementById('btn-forget-prefs');
         const modal = document.getElementById('accessibility-modal');
 
-        if (btnRail) btnRail.addEventListener('click', window.openAccessibilityModal);
         if (btnFloat) btnFloat.addEventListener('click', window.openAccessibilityModal);
+        if (btnTopbar) btnTopbar.addEventListener('click', window.openAccessibilityModal);
         if (btnClose) btnClose.addEventListener('click', closeAccessibilityModal);
         if (btnOk) btnOk.addEventListener('click', closeAccessibilityModal);
 
@@ -114,49 +302,54 @@
             }
         });
 
-        document.querySelectorAll('#a11y-theme-options .a11y-choice-btn').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const choice = btn.getAttribute('data-theme-choice');
-                if (VALID_THEMES.includes(choice)) {
-                    localStorage.setItem(STORAGE_KEYS.theme, choice);
-                    applyAccessibilityPreferences();
-                }
-            });
-        });
-
-        document.querySelectorAll('#a11y-scale-options .a11y-choice-btn').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const scale = btn.getAttribute('data-font-scale');
-                if (VALID_SCALES.includes(scale)) {
-                    localStorage.setItem(STORAGE_KEYS.scale, scale);
-                    applyAccessibilityPreferences();
-                }
-            });
-        });
-
-        const rmCheck = document.getElementById('a11y-reduced-motion');
-        if (rmCheck) {
-            rmCheck.addEventListener('change', () => {
-                localStorage.setItem(STORAGE_KEYS.reducedMotion, rmCheck.checked ? '1' : '0');
-                applyAccessibilityPreferences();
-            });
-        }
-
-        const efCheck = document.getElementById('a11y-enhanced-focus');
-        if (efCheck) {
-            efCheck.addEventListener('change', () => {
-                localStorage.setItem(STORAGE_KEYS.enhancedFocus, efCheck.checked ? '1' : '0');
-                applyAccessibilityPreferences();
-            });
-        }
-
         if (btnReset) {
             btnReset.addEventListener('click', () => {
-                localStorage.setItem(STORAGE_KEYS.theme, 'dark');
-                localStorage.setItem(STORAGE_KEYS.scale, '100');
-                localStorage.setItem(STORAGE_KEYS.reducedMotion, '0');
-                localStorage.setItem(STORAGE_KEYS.enhancedFocus, '0');
+                window.AtlasPrefs.update({
+                    theme: 'dark',
+                    fontScale: '100',
+                    reducedMotion: false,
+                    enhancedFocus: false,
+                });
                 applyAccessibilityPreferences();
+            });
+        }
+
+        if (btnExportJson) {
+            btnExportJson.addEventListener('click', () => window.AtlasPrefs.exportJsonFile());
+        }
+
+        if (inpImportJson) {
+            inpImportJson.addEventListener('change', async () => {
+                const file = inpImportJson.files && inpImportJson.files[0];
+                if (!file) return;
+                try {
+                    const text = await file.text();
+                    const parsed = JSON.parse(text);
+                    const updated = window.AtlasPrefs.update({ ...parsed, remember: true });
+                    applyAccessibilityPreferences();
+                    if (updated.lang && typeof window.setAtlasLanguage === 'function') {
+                        await window.setAtlasLanguage(updated.lang);
+                    }
+                    if (typeof window.showMapTopoBadge === 'function') {
+                        window.showMapTopoBadge('Preferencias JSON importadas correctamente.', 2600);
+                    }
+                } catch (_err) {
+                    if (typeof window.showMapTopoBadge === 'function') {
+                        window.showMapTopoBadge('El archivo seleccionado no contiene un JSON válido.', 3000);
+                    }
+                } finally {
+                    inpImportJson.value = '';
+                }
+            });
+        }
+
+        if (btnForgetPrefs) {
+            btnForgetPrefs.addEventListener('click', () => {
+                window.AtlasPrefs.forgetAll();
+                closeAccessibilityModal();
+                if (typeof window.openWelcomeGate === 'function') {
+                    window.openWelcomeGate('setup');
+                }
             });
         }
     }
@@ -252,40 +445,58 @@
         }
     }
 
-    function renderGoogleSignInWidget() {
-        const section = document.getElementById('google-signin-section');
-        const slot = document.getElementById('google-signin-btn-slot');
-        const note = document.getElementById('google-signin-status-note');
-        if (!slot || !googleAuthConfig) return;
+    window.getAtlasAuthConfig = function () {
+        return googleAuthConfig;
+    };
 
-        if (!googleAuthConfig.googleEnabled || !googleAuthConfig.googleClientId) {
-            if (section) section.classList.add('hidden');
-            slot.innerHTML = '';
-            if (note) note.textContent = '';
+    function renderGoogleSignInWidget() {
+
+        const pairs = [
+            {
+                section: document.getElementById('google-signin-section'),
+                slot: document.getElementById('google-signin-btn-slot'),
+                note: document.getElementById('google-signin-status-note'),
+            },
+            {
+                section: document.getElementById('welcome-google-section'),
+                slot: document.getElementById('welcome-google-btn-slot'),
+                note: document.getElementById('welcome-google-status-note'),
+            },
+        ];
+
+        const enabled = Boolean(googleAuthConfig && googleAuthConfig.googleEnabled && googleAuthConfig.googleClientId);
+        if (!enabled) {
+            pairs.forEach(({ section, slot, note }) => {
+                if (section) section.classList.add('hidden');
+                if (slot) slot.innerHTML = '';
+                if (note) note.textContent = '';
+            });
             return;
         }
-        if (section) section.classList.remove('hidden');
 
-        if (note) {
-            note.textContent = 'Usa tu cuenta de Google institucional o personal (sin crear otra contraseña).';
-        }
+        pairs.forEach(({ section, note }) => {
+            if (section) section.classList.remove('hidden');
+            if (note) {
+                note.textContent = 'Usa tu cuenta Google institucional o personal.';
+            }
+        });
 
         if (window.google && window.google.accounts && window.google.accounts.id) {
-            if (!googleRendered) {
-                window.google.accounts.id.initialize({
-                    client_id: googleAuthConfig.googleClientId,
-                    callback: handleGoogleCredentialResponse,
-                });
+            window.google.accounts.id.initialize({
+                client_id: googleAuthConfig.googleClientId,
+                callback: handleGoogleCredentialResponse,
+            });
+            pairs.forEach(({ slot }) => {
+                if (!slot) return;
                 slot.innerHTML = '';
                 window.google.accounts.id.renderButton(slot, {
-                    theme: getPrefTheme() === 'light' ? 'outline' : 'filled_black',
+                    theme: currentPrefs.theme === 'light' ? 'outline' : 'filled_black',
                     size: 'large',
-                    width: 310,
+                    width: 280,
                     text: 'continue_with',
-                    locale: 'es',
+                    locale: (window.currentUiLang || 'es'),
                 });
-                googleRendered = true;
-            }
+            });
             return;
         }
 
@@ -297,9 +508,9 @@
             s.defer = true;
             s.onload = () => renderGoogleSignInWidget();
             s.onerror = () => {
-                if (note) {
-                    note.textContent = 'No se pudo cargar el script oficial de Google (revisa tu conexión).';
-                }
+                pairs.forEach(({ note }) => {
+                    if (note) note.textContent = 'No se pudo cargar el script oficial de Google.';
+                });
             };
             document.head.appendChild(s);
         }
@@ -311,7 +522,7 @@
             if (cfg && cfg.success) {
                 googleAuthConfig = cfg;
             } else {
-                googleAuthConfig = { googleEnabled: false, googleClientId: '' };
+                googleAuthConfig = { googleEnabled: false, googleClientId: '', demoAuthEnabled: true };
             }
         }
         renderGoogleSignInWidget();

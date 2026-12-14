@@ -4,6 +4,8 @@ import json
 import sqlite3
 import os
 import math
+import posixpath
+import re
 import shutil
 import hashlib
 import secrets
@@ -25,10 +27,30 @@ from services.taxonomy import (
 )
 from services.tag_suggester import LocalTfidfTagSuggester
 from services.seed_songs_catalog import seed_extended_songs
+from services.community_workspace import (
+    VALID_FORUM_CATEGORIES,
+    VALID_LIBRARY_CATEGORIES,
+    detect_safe_library_mime,
+    generate_stored_filename,
+    init_community_tables,
+    parse_multipart_form_data,
+    sanitize_original_filename,
+    serialize_library_row,
+)
+from services.notifications import (
+    NotificationDispatcher,
+    SmtpEmailChannel,
+    init_notifications_table,
+    serialize_notification_row,
+)
 
+APP_VERSION = "2.0.0"
 TAG_SUGGESTER = LocalTfidfTagSuggester()
+NOTIFICATION_DISPATCHER = NotificationDispatcher()
 VALID_AXES = ("eje1_relacion", "eje2_mirada", "eje3_escala", "eje5_paisaje", "eje5_tono", "tematica")
 VALID_CONTRAST_TYPES = ("SIMILAR", "CONTRASTA", "AMBAS")
+STATIC_ALLOWED_EXACT = {"index.html", "styles.css", "app.js", "countries.json"}
+STATIC_ALLOWED_PREFIXES = ("js/", "leaflet/")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -54,10 +76,37 @@ def load_env_file(env_path: str):
 
 load_env_file(os.path.join(BASE_DIR, ".env"))
 
+HOST = os.environ.get("HOST", "").strip()
 PORT = int(os.environ.get("PORT", 8000))
 DB_PATH = os.environ.get("DB_PATH") or os.path.join(BASE_DIR, "database.db")
+UPLOADS_DIR = os.environ.get("UPLOADS_DIR") or os.path.join(BASE_DIR, "uploads")
+APP_ENV = (os.environ.get("APP_ENV") or "development").strip().lower()
+ENABLE_DEMO_AUTH = os.environ.get(
+    "ENABLE_DEMO_AUTH",
+    "false" if APP_ENV == "production" else "true",
+).strip().lower() in ("1", "true", "yes", "on")
+ENABLE_DEFAULT_DEMO_SEED = os.environ.get(
+    "ENABLE_DEFAULT_DEMO_SEED",
+    "false" if APP_ENV == "production" else "true",
+).strip().lower() in ("1", "true", "yes", "on")
+ALLOWED_ORIGIN = os.environ.get("ALLOWED_ORIGIN", "*").strip() or "*"
+MAX_BODY_BYTES = int(os.environ.get("MAX_BODY_BYTES", str(2 * 1024 * 1024)))
+MAX_LIBRARY_UPLOAD_BYTES = int(os.environ.get("MAX_LIBRARY_UPLOAD_BYTES", str(12 * 1024 * 1024)))
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
 TRANSLATION_CACHE = {}
+
+
+def get_db_connection(db_path: str = None):
+    """Abre SQLite con timeout seguro, llaves foráneas y row_factory consistente."""
+    target = db_path or DB_PATH
+    parent = os.path.dirname(os.path.abspath(target))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    conn = sqlite3.connect(target, timeout=15.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 10000")
+    return conn
 
 VALID_PROFILE_TYPES = (
     "Docente",
@@ -136,6 +185,61 @@ def serialize_user_row(row):
         "authProvider": "google" if g_sub else "local",
         "createdAt": row['created_at']
     }
+
+def dispatch_user_notifications(
+    cursor,
+    recipient_user_ids,
+    *,
+    category: str,
+    title: str,
+    message: str,
+    link_area: str = "map",
+    target_type: str = "",
+    target_id=None,
+    exclude_user_id=None,
+):
+    """Envía notificaciones internas (y SMTP si está activo) a cuentas válidas no suspendidas."""
+    clean_ids = []
+    for raw_id in (recipient_user_ids or []):
+        try:
+            uid = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        if uid > 0 and (exclude_user_id is None or uid != int(exclude_user_id)) and uid not in clean_ids:
+            clean_ids.append(uid)
+    if not clean_ids:
+        return
+
+    placeholders = ",".join("?" for _ in clean_ids)
+    cursor.execute(
+        f"SELECT id, email FROM users WHERE is_banned = 0 AND id IN ({placeholders})",
+        clean_ids,
+    )
+    recipients = [{"id": r["id"], "email": r["email"] or ""} for r in cursor.fetchall()]
+    if not recipients:
+        return
+
+    NOTIFICATION_DISPATCHER.notify(
+        cursor,
+        {
+            "category": category,
+            "title": title,
+            "message": message,
+            "linkArea": link_area,
+            "targetType": target_type,
+            "targetId": target_id,
+            "createdAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        },
+        recipients,
+    )
+
+
+def notify_staff_roles(cursor, roles_tuple, **kwargs):
+    placeholders = ",".join("?" for _ in roles_tuple)
+    cursor.execute(f"SELECT id FROM users WHERE is_banned = 0 AND role IN ({placeholders})", tuple(roles_tuple))
+    staff_ids = [r[0] for r in cursor.fetchall()]
+    dispatch_user_notifications(cursor, staff_ids, **kwargs)
+
 
 def record_activity(
     cursor,
@@ -381,7 +485,11 @@ def backup_database_before_migration():
 
 def init_db():
     backup_database_before_migration()
-    conn = sqlite3.connect(DB_PATH)
+    conn = get_db_connection()
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+    except Exception:
+        pass
     cursor = conn.cursor()
     
     cursor.execute("""
@@ -642,9 +750,9 @@ def init_db():
     );
     """)
 
-    # Cuentas iniciales de demostración / administración (si la tabla está vacía)
+    # Cuentas iniciales (demo solo en desarrollo; en producción usa variables .env)
     cursor.execute("SELECT COUNT(*) FROM users")
-    if cursor.fetchone()[0] == 0:
+    if cursor.fetchone()[0] == 0 and ENABLE_DEFAULT_DEMO_SEED:
         seed_users = [
             ("owner", "Propietario del Atlas", "owner123", "owner", "Investigador", 1),
             ("moderador", "Moderador Curatorial", "mod123", "moderator", "Docente", 1),
@@ -655,6 +763,19 @@ def init_db():
             cursor.execute(
                 "INSERT INTO users (username, display_name, password_hash, salt, role, profile_type, is_verified) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (uname, dname, phash, salt, role, ptype, verified)
+            )
+
+    # Cuenta de Propietario configurada por .env para servidor universitario
+    env_owner_user = (os.environ.get("SEED_OWNER_USERNAME") or "").strip().lower()
+    env_owner_pass = (os.environ.get("SEED_OWNER_PASSWORD") or "").strip()
+    env_owner_name = (os.environ.get("SEED_OWNER_NAME") or "Propietario del Atlas").strip()
+    if env_owner_user and len(env_owner_pass) >= 4:
+        cursor.execute("SELECT id FROM users WHERE LOWER(username) = ?", (env_owner_user,))
+        if not cursor.fetchone():
+            phash, salt = hash_password(env_owner_pass)
+            cursor.execute(
+                "INSERT INTO users (username, display_name, password_hash, salt, role, profile_type, is_verified) VALUES (?, ?, ?, ?, 'owner', 'Docente', 1)",
+                (env_owner_user, env_owner_name, phash, salt)
             )
 
     # Canciones iniciales si la tabla está vacía
@@ -846,6 +967,13 @@ def init_db():
 
     seed_taxonomy_tables(cursor)
     seed_extended_songs(cursor)
+    init_community_tables(cursor)
+    init_notifications_table(cursor)
+    os.makedirs(UPLOADS_DIR, exist_ok=True)
+
+    # Limpia sesiones caducadas al iniciar el servidor
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    cursor.execute("DELETE FROM sessions WHERE expires_at < ?", (now_iso,))
 
     conn.commit()
     conn.close()
@@ -1104,16 +1232,34 @@ def collect_requested_tag_items(body: dict):
 
 class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
     def end_headers(self):
-        # Cabeceras CORS y desactivación de caché para archivos del cliente
-        self.send_header('Access-Control-Allow-Origin', '*')
+        # Cabeceras CORS, seguridad HTTP y control de caché
+        origin = os.environ.get('ALLOWED_ORIGIN', ALLOWED_ORIGIN)
+        self.send_header('Access-Control-Allow-Origin', origin)
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
         self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'SAMEORIGIN')
+        self.send_header('Referrer-Policy', 'strict-origin-when-cross-origin')
+        self.send_header('Permissions-Policy', 'geolocation=(), microphone=(), camera=()')
         req_path = urlparse(self.path).path
-        if req_path in ('', '/', '/index.html') or req_path.endswith(('.html', '.js', '.css')):
+        if req_path.startswith('/api/') or req_path in ('', '/', '/index.html') or req_path.endswith(('.html', '.js', '.css')):
             self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
             self.send_header('Pragma', 'no-cache')
             self.send_header('Expires', '0')
         super().end_headers()
+
+    def resolve_public_static_relpath(self, req_path: str):
+        """Lista blanca estricta de estáticos públicos: bloquea DB, .env, Python y uploads."""
+        clean = posixpath.normpath((req_path or "/").lstrip("/"))
+        if clean in ("", "."):
+            return "index.html"
+        if clean.startswith("..") or "/." in f"/{clean}" or clean.startswith("."):
+            return None
+        if clean in STATIC_ALLOWED_EXACT:
+            return clean
+        if any(clean.startswith(prefix) for prefix in STATIC_ALLOWED_PREFIXES):
+            return clean
+        return None
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -1127,8 +1273,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         if not token:
             return None
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("""
             SELECT u.*, s.expires_at
@@ -1207,19 +1352,57 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             self.handle_get_user_activity(target_user_id, query)
         elif path == "/api/users":
             self.handle_get_users(query)
+        elif path == "/api/library":
+            self.handle_get_library(query)
+        elif re.fullmatch(r"/api/library/\d+/file", path):
+            item_id = path.split("/")[3]
+            self.handle_get_library_file(item_id)
+        elif path == "/api/forum/threads":
+            self.handle_get_forum_threads(query)
+        elif re.fullmatch(r"/api/forum/threads/\d+", path):
+            thread_id = path.split("/")[4]
+            self.handle_get_forum_thread_detail(thread_id)
+        elif path == "/api/notifications":
+            self.handle_get_notifications()
         elif path == "/api/audit":
             self.handle_get_global_audit(query)
         elif path == "/api/stats":
             self.handle_get_stats()
         else:
-            # Archivos estáticos desde la raíz del proyecto
+            # Solo archivos públicos en lista blanca (protege database.db, .env y código)
+            safe_rel = self.resolve_public_static_relpath(path)
+            if not safe_rel:
+                self.send_error(403, "Acceso denegado")
+                return
+            self.path = f"/{safe_rel}"
             super().do_GET()
 
     def do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path
-        content_length = int(self.headers.get('Content-Length', 0))
-        post_data = self.rfile.read(content_length)
+        try:
+            content_length = int(self.headers.get('Content-Length', 0))
+        except ValueError:
+            self.send_json_response({"success": False, "error": "Content-Length inválido."}, status=400)
+            return
+
+        content_type = (self.headers.get('Content-Type') or '').strip()
+        is_library_multipart = (
+            path == "/api/library" and content_type.lower().startswith("multipart/form-data")
+        )
+        max_allowed = (MAX_LIBRARY_UPLOAD_BYTES + 262144) if is_library_multipart else MAX_BODY_BYTES
+        if content_length < 0 or content_length > max_allowed:
+            self.send_json_response({
+                "success": False,
+                "error": f"La solicitud supera el límite máximo permitido ({max_allowed // (1024 * 1024)} MB)."
+            }, status=413)
+            return
+
+        post_data = self.rfile.read(content_length) if content_length > 0 else b""
+
+        if is_library_multipart:
+            self.handle_create_library_item_multipart(content_type, post_data)
+            return
 
         try:
             body = json.loads(post_data.decode('utf-8')) if post_data else {}
@@ -1242,6 +1425,27 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             self.handle_create_comment(song_id, body)
         elif path == "/api/reports":
             self.handle_create_report(body)
+        elif path == "/api/library":
+            self.handle_create_library_item_json(body)
+        elif path == "/api/forum/threads":
+            self.handle_create_forum_thread(body)
+        elif re.fullmatch(r"/api/forum/threads/\d+/posts", path):
+            thread_id = path.split("/")[4]
+            self.handle_create_forum_post(thread_id, body)
+        elif re.fullmatch(r"/api/forum/threads/\d+/pin", path):
+            thread_id = path.split("/")[4]
+            self.handle_toggle_forum_pin(thread_id)
+        elif re.fullmatch(r"/api/forum/threads/\d+/like", path):
+            thread_id = path.split("/")[4]
+            self.handle_toggle_forum_like(thread_id)
+        elif path == "/api/notifications/read-all":
+            self.handle_mark_all_notifications_read()
+        elif re.fullmatch(r"/api/notifications/\d+/read", path):
+            notif_id = path.split("/")[3]
+            self.handle_mark_notification_read(notif_id)
+        elif re.fullmatch(r"/api/users/\d+/transfer-owner", path):
+            target_user_id = path.split("/")[3]
+            self.handle_transfer_ownership(target_user_id, body)
         elif path.startswith("/api/audit/") and path.endswith("/revert"):
             parts = path.split("/")
             log_id = parts[3]
@@ -1260,7 +1464,12 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             self.send_error(404, "Endpoint no encontrado")
 
     def _read_json_body(self):
-        content_length = int(self.headers.get('Content-Length', 0))
+        try:
+            content_length = int(self.headers.get('Content-Length', 0))
+        except ValueError:
+            return {}
+        if content_length <= 0 or content_length > MAX_BODY_BYTES:
+            return {}
         raw_data = self.rfile.read(content_length)
         try:
             return json.loads(raw_data.decode('utf-8')) if raw_data else {}
@@ -1315,6 +1524,12 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             parts = path.split("/")
             target_user_id = parts[3]
             self.handle_update_user_ban(target_user_id, body)
+        elif re.fullmatch(r"/api/library/\d+/moderate", path):
+            item_id = path.split("/")[3]
+            self.handle_moderate_library_item(item_id, body)
+        elif re.fullmatch(r"/api/forum/threads/\d+/moderate", path):
+            thread_id = path.split("/")[4]
+            self.handle_moderate_forum_thread(thread_id, body)
         elif path.startswith("/api/users/") and path.endswith("/verify"):
             parts = path.split("/")
             target_user_id = parts[3]
@@ -1334,15 +1549,36 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             parts = path.split("/")
             song_id = parts[3]
             self.handle_delete_song(song_id)
+        elif re.fullmatch(r"/api/library/\d+", path):
+            item_id = path.split("/")[3]
+            self.handle_delete_library_item(item_id)
+        elif re.fullmatch(r"/api/forum/threads/\d+", path):
+            thread_id = path.split("/")[4]
+            self.handle_delete_forum_thread(thread_id)
+        elif re.fullmatch(r"/api/forum/posts/\d+", path):
+            post_id = path.split("/")[4]
+            self.handle_delete_forum_post(post_id)
         else:
             self.send_error(404, "Endpoint no encontrado")
 
     def handle_auth_config(self):
         cid = (os.environ.get("GOOGLE_CLIENT_ID") or GOOGLE_CLIENT_ID or "").strip()
+        app_env_now = (os.environ.get("APP_ENV") or APP_ENV or "development").strip().lower()
+        demo_enabled = os.environ.get(
+            "ENABLE_DEMO_AUTH",
+            "true" if app_env_now != "production" else "false",
+        ).strip().lower() in ("1", "true", "yes", "on")
+        mod_invite_configured = bool((os.environ.get("MOD_INVITE_CODE") or "").strip())
+        owner_invite_configured = bool((os.environ.get("OWNER_INVITE_CODE") or "").strip())
         self.send_json_response({
             "success": True,
+            "appEnv": app_env_now,
+            "demoAuthEnabled": demo_enabled,
+            "modInviteConfigured": mod_invite_configured,
+            "ownerInviteConfigured": owner_invite_configured,
             "googleEnabled": bool(cid),
             "googleClientId": cid,
+            "maxLibraryUploadMb": round(MAX_LIBRARY_UPLOAD_BYTES / (1024 * 1024), 1),
             "validProfileTypes": list(VALID_PROFILE_TYPES),
             "validNameDisplayModes": list(VALID_NAME_DISPLAY_MODES),
         })
@@ -1354,16 +1590,22 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
     def handle_auth_register(self, body):
         username = (body.get('username') or '').strip().lower()
         display_name = (body.get('displayName') or '').strip()
+        email = (body.get('email') or '').strip().lower()[:120]
         password = (body.get('password') or '').strip()
         profile_type = (body.get('profileType') or 'Público General').strip()
         country = (body.get('country') or '').strip()[:80]
         is_contributor = 1 if body.get('isContributor') else 0
         name_display_mode = (body.get('nameDisplayMode') or 'display_name').strip()
+        requested_role = (body.get('role') or 'user').strip().lower()
+        role_code = (body.get('roleCode') or '').strip()
         if name_display_mode not in VALID_NAME_DISPLAY_MODES:
             name_display_mode = 'display_name'
 
         if len(username) < 3 or not all(c.isalnum() or c in '._-' for c in username):
             self.send_json_response({"success": False, "error": "El usuario debe tener al menos 3 caracteres (letras, números, . _ -)."}, status=400)
+            return
+        if email and ('@' not in email or '.' not in email.split('@')[-1]):
+            self.send_json_response({"success": False, "error": "El formato del correo electrónico no es válido."}, status=400)
             return
         if len(display_name) < 2:
             self.send_json_response({"success": False, "error": "Ingresa tu nombre completo o nombre visible."}, status=400)
@@ -1371,20 +1613,50 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         if len(password) < 4:
             self.send_json_response({"success": False, "error": "La contraseña debe tener al menos 4 caracteres."}, status=400)
             return
+        if requested_role not in VALID_ROLES:
+            self.send_json_response({"success": False, "error": "Rol solicitado inválido."}, status=400)
+            return
         if profile_type not in VALID_PROFILE_TYPES:
             profile_type = "Público General"
 
+        if requested_role in ("moderator", "owner"):
+            actor = self.get_current_user()
+            actor_is_owner = bool(actor and actor.get("role") == "owner")
+            env_key = "MOD_INVITE_CODE" if requested_role == "moderator" else "OWNER_INVITE_CODE"
+            expected_code = (os.environ.get(env_key) or "").strip()
+            app_env_now = (os.environ.get("APP_ENV") or APP_ENV or "development").strip().lower()
+            if not actor_is_owner:
+                if expected_code:
+                    if not role_code or not secrets.compare_digest(role_code, expected_code):
+                        self.send_json_response(
+                            {"success": False, "error": f"Código de autorización inválido para el rol {requested_role}."},
+                            status=403,
+                        )
+                        return
+                elif app_env_now == "production":
+                    self.send_json_response(
+                        {"success": False, "error": f"El registro directo como {requested_role} requiere código institucional ({env_key}) o autorización de un Dueño."},
+                        status=403,
+                    )
+                    return
+
+        is_verified = 1 if requested_role in ("moderator", "owner") else 0
         phash, salt = hash_password(password)
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
+        if email:
+            cursor.execute("SELECT id FROM users WHERE email != '' AND LOWER(email) = ?", (email,))
+            if cursor.fetchone():
+                conn.close()
+                self.send_json_response({"success": False, "error": "Ese correo electrónico ya está registrado."}, status=409)
+                return
         try:
             cursor.execute(
                 """
-                INSERT INTO users (username, display_name, password_hash, salt, role, profile_type, country, is_contributor, name_display_mode)
-                VALUES (?, ?, ?, ?, 'user', ?, ?, ?, ?)
+                INSERT INTO users (username, display_name, password_hash, salt, role, profile_type, country, is_contributor, name_display_mode, email, is_verified)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (username, display_name, phash, salt, profile_type, country, is_contributor, name_display_mode)
+                (username, display_name, phash, salt, requested_role, profile_type, country, is_contributor, name_display_mode, email, is_verified)
             )
             user_id = cursor.lastrowid
             token = secrets.token_urlsafe(32)
@@ -1428,8 +1700,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
 
         is_contributor = (1 if bool(body['isContributor']) else 0) if 'isContributor' in body else (1 if user.get('isContributor') else 0)
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute(
             """
@@ -1506,8 +1777,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         g_name = str(claims.get("name") or (g_email.split("@")[0] if "@" in g_email else "Usuario Google")).strip()[:100]
         g_pic = str(claims.get("picture") or "").strip()[:500]
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM users WHERE google_sub = ?", (g_sub,))
         row = cursor.fetchone()
@@ -1564,21 +1834,23 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         self.send_json_response({"success": True, "token": token, "user": user_obj})
 
     def handle_auth_login(self, body):
-        username = (body.get('username') or '').strip().lower()
+        identifier = (body.get('username') or body.get('identifier') or body.get('email') or '').strip().lower()
         password = (body.get('password') or '').strip()
 
-        if not username or not password:
-            self.send_json_response({"success": False, "error": "Ingresa usuario y contraseña."}, status=400)
+        if not identifier or not password:
+            self.send_json_response({"success": False, "error": "Ingresa usuario o correo y contraseña."}, status=400)
             return
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM users WHERE username = ?", (username,))
+        cursor.execute(
+            "SELECT * FROM users WHERE LOWER(username) = ? OR (email != '' AND LOWER(email) = ?) ORDER BY id ASC LIMIT 1",
+            (identifier, identifier),
+        )
         row = cursor.fetchone()
         if not row or not verify_password(password, row['password_hash'], row['salt']):
             conn.close()
-            self.send_json_response({"success": False, "error": "Usuario o contraseña incorrectos."}, status=401)
+            self.send_json_response({"success": False, "error": "Usuario, correo o contraseña incorrectos."}, status=401)
             return
 
         if row['is_banned']:
@@ -1600,7 +1872,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         if auth_header.startswith('Bearer '):
             token = auth_header[7:].strip()
             if token:
-                conn = sqlite3.connect(DB_PATH)
+                conn = get_db_connection()
                 conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
                 conn.commit()
                 conn.close()
@@ -1709,8 +1981,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
 
         sql += " ORDER BY id DESC"
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute(sql, params)
         rows = cursor.fetchall()
@@ -1740,8 +2011,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
 
     def handle_get_song(self, song_id):
         current_user = self.get_current_user()
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM songs WHERE id = ?", (song_id,))
         row = cursor.fetchone()
@@ -1779,10 +2049,22 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json_response({"success": False, "error": "Campos obligatorios incompletos"}, status=400)
             return
 
+        parsed_yt = urlparse(yt_link)
+        if parsed_yt.scheme.lower() not in ('http', 'https') or not parsed_yt.netloc:
+            self.send_json_response({"success": False, "error": "El enlace audiovisual debe iniciar con http:// o https://"}, status=400)
+            return
+
         locality = body.get('locality', '')
         geom_type = body.get('geomType', 'point')
-        lat = float(body.get('lat', 0.0))
-        lng = float(body.get('lng', 0.0))
+        try:
+            lat = float(body.get('lat', 0.0))
+            lng = float(body.get('lng', 0.0))
+        except (TypeError, ValueError):
+            self.send_json_response({"success": False, "error": "Coordenadas geográficas inválidas."}, status=400)
+            return
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
+            self.send_json_response({"success": False, "error": "Coordenadas fuera de rango geográfico."}, status=400)
+            return
         coordinates = body.get('coordinates', None)
         coordinates_json = json.dumps(coordinates) if coordinates else None
         terrain = body.get('terrain', '')
@@ -1814,7 +2096,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         requested_tags, enforce_closed = collect_requested_tag_items(body)
         allow_auto_create = bool(body.get('autoCreateTags')) and user['role'] in ('moderator', 'owner')
 
-        conn = sqlite3.connect(DB_PATH)
+        conn = get_db_connection()
         cursor = conn.cursor()
 
         resolved_tags, rejected_tags = resolve_tags_for_submission(
@@ -1927,8 +2209,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json_response({"success": False, "error": "Estado inválido"}, status=400)
             return
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM songs WHERE id = ?", (song_id,))
         existing = cursor.fetchone()
@@ -1979,6 +2260,18 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             after_obj={"status": status, "note": note},
             reversible=True
         )
+        if existing['submitted_by_user_id']:
+            dispatch_user_notifications(
+                cursor,
+                [existing['submitted_by_user_id']],
+                category='contribution',
+                title=f"Tu canción \"{existing['title']}\" fue {labels[status]}",
+                message=(f"Nota de moderación: {note}" if note else "Revisa el estado en Mi Perfil o en el Mapa Musical."),
+                link_area='map',
+                target_type='song',
+                target_id=existing['id'],
+                exclude_user_id=user['id'],
+            )
         conn.commit()
         conn.close()
 
@@ -1989,8 +2282,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         if not user:
             return
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM songs WHERE id = ?", (song_id,))
         existing = cursor.fetchone()
@@ -2116,8 +2408,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         if not user:
             return
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM songs WHERE id = ?", (song_id,))
         existing = cursor.fetchone()
@@ -2148,8 +2439,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         self.send_json_response({"success": True, "message": "Canción eliminada (registrada en historial y reversible)."})
 
     def handle_get_comments(self, song_id):
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("""
             SELECT c.*,
@@ -2208,12 +2498,12 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         elif user['role'] == 'moderator':
             role_label = f"Moderador · {user['profileType']}"
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
-        cursor.execute("SELECT title FROM songs WHERE id = ?", (song_id,))
+        cursor.execute("SELECT title, submitted_by_user_id FROM songs WHERE id = ?", (song_id,))
         song_row = cursor.fetchone()
         song_title = song_row['title'] if song_row else f"Canción #{song_id}"
+        song_author_uid = song_row['submitted_by_user_id'] if song_row else None
 
         cursor.execute(
             "INSERT INTO comments (song_id, user_id, author, content, original_content, is_deleted, role) VALUES (?, ?, ?, ?, ?, 0, ?)",
@@ -2234,6 +2524,24 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             after_obj={"content": content, "songId": int(song_id)},
             reversible=False
         )
+        cursor.execute(
+            "SELECT DISTINCT user_id FROM comments WHERE song_id = ? AND user_id IS NOT NULL AND COALESCE(is_deleted, 0) = 0",
+            (song_id,),
+        )
+        comment_participants = [r[0] for r in cursor.fetchall()]
+        if song_author_uid:
+            comment_participants.append(song_author_uid)
+        dispatch_user_notifications(
+            cursor,
+            comment_participants,
+            category='discussion',
+            title=f"{author} comentó en \"{song_title}\"",
+            message=content[:180],
+            link_area='map',
+            target_type='song_comment',
+            target_id=int(song_id),
+            exclude_user_id=user['id'],
+        )
         conn.commit()
         conn.close()
 
@@ -2249,8 +2557,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json_response({"success": False, "error": "El comentario no puede quedar vacío."}, status=400)
             return
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM comments WHERE id = ? AND COALESCE(is_deleted, 0) = 0", (comment_id,))
         row = cursor.fetchone()
@@ -2305,8 +2612,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         if not user:
             return
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM comments WHERE id = ? AND COALESCE(is_deleted, 0) = 0", (comment_id,))
         row = cursor.fetchone()
@@ -2365,8 +2671,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         reported_user_name = (body.get('reportedUserName') or '').strip()
         reported_user_role = (body.get('reportedUserRole') or '').strip()
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
 
         # Si tenemos reported_user_id, consultar su rol real en la BD (para enrutado seguro)
@@ -2437,6 +2742,18 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
                 reversible=False,
                 owner_only=bool(is_owner_only)
             )
+        target_staff_roles = ('owner',) if is_owner_only else ('moderator', 'owner')
+        notify_staff_roles(
+            cursor,
+            target_staff_roles,
+            category='report',
+            title=("Nuevo reporte confidencial para Dueño" if is_owner_only else f"Nuevo reporte: {issue_type}"),
+            message=(description[:180] or target_label or f"Sección: {section}"),
+            link_area='map',
+            target_type='report',
+            target_id=new_id,
+            exclude_user_id=reporter_user_id,
+        )
         conn.commit()
         conn.close()
 
@@ -2453,8 +2770,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         scope = (query.get('scope', ['community'])[0] or 'community').strip()
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
 
         # Los moderadores no ven reportes confidenciales sobre moderación
@@ -2500,8 +2816,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json_response({"success": False, "error": "Estado de reporte inválido"}, status=400)
             return
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM reports WHERE id = ?", (report_id,))
         row = cursor.fetchone()
@@ -2544,9 +2859,12 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
 
         sql = "SELECT * FROM users WHERE 1=1"
         params = []
-        if role_filter in ('user', 'moderator', 'owner'):
-            sql += " AND role = ?"
-            params.append(role_filter)
+        if role_filter:
+            requested_roles = [r.strip() for r in role_filter.split(',') if r.strip() in VALID_ROLES]
+            if requested_roles:
+                placeholders = ",".join("?" for _ in requested_roles)
+                sql += f" AND role IN ({placeholders})"
+                params.extend(requested_roles)
         if profile_filter:
             sql += " AND profile_type = ?"
             params.append(profile_filter)
@@ -2557,8 +2875,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
 
         sql += " ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'moderator' THEN 1 ELSE 2 END, is_verified DESC, id ASC"
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute(sql, params)
         rows = cursor.fetchall()
@@ -2573,8 +2890,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         is_verified = 1 if body.get('isVerified') else 0
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM users WHERE id = ?", (target_user_id,))
         target = cursor.fetchone()
@@ -2607,18 +2923,17 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         self.send_json_response({"success": True, "message": f"Cuenta de {target['display_name']} marcada como {label}."})
 
     def handle_update_user_role(self, target_user_id, body):
-        # Solo el propietario puede asignar o revocar el rol de moderador
+        # El propietario puede asignar/revocar moderadores y nombrar o relevar co-propietarios
         actor = self.require_auth(('owner',))
         if not actor:
             return
 
-        new_role = body.get('role')
-        if new_role not in ('user', 'moderator'):
-            self.send_json_response({"success": False, "error": "Rol destino inválido (solo 'user' o 'moderator')."}, status=400)
+        new_role = (body.get('role') or '').strip()
+        if new_role not in VALID_ROLES:
+            self.send_json_response({"success": False, "error": "Rol destino inválido ('user', 'moderator' u 'owner')."}, status=400)
             return
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM users WHERE id = ?", (target_user_id,))
         target = cursor.fetchone()
@@ -2627,13 +2942,29 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json_response({"success": False, "error": "Usuario no encontrado."}, status=404)
             return
 
-        if target['role'] == 'owner' or target['id'] == actor['id']:
+        if target['is_banned'] and new_role == 'owner':
             conn.close()
-            self.send_json_response({"success": False, "error": "No se puede modificar el rol de un Propietario (Owner)."}, status=403)
+            self.send_json_response({"success": False, "error": "No se puede nombrar Dueño a una cuenta suspendida."}, status=400)
             return
 
         old_role = target['role']
-        cursor.execute("UPDATE users SET role = ? WHERE id = ?", (new_role, target_user_id))
+        if old_role == 'owner' and new_role != 'owner':
+            cursor.execute("SELECT COUNT(*) FROM users WHERE role = 'owner' AND is_banned = 0")
+            active_owners = cursor.fetchone()[0]
+            if active_owners <= 1:
+                conn.close()
+                self.send_json_response({
+                    "success": False,
+                    "error": "Debe permanecer al menos 1 Propietario (Owner) activo en el sistema."
+                }, status=403)
+                return
+
+        if new_role == 'owner':
+            cursor.execute("UPDATE users SET role = 'owner', is_verified = 1 WHERE id = ?", (target_user_id,))
+        else:
+            cursor.execute("UPDATE users SET role = ? WHERE id = ?", (new_role, target_user_id))
+
+        role_names_es = {"owner": "Propietario (Owner)", "moderator": "Moderador", "user": "Usuario"}
         record_activity(
             cursor,
             category='moderation',
@@ -2645,16 +2976,92 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             target_id=target['id'],
             target_label=f"{target['display_name']} (@{target['username']})",
             summary=f"Cambió rol de {target['display_name']} de {old_role} a {new_role}",
-            before_obj={"role": old_role},
-            after_obj={"role": new_role},
+            before_obj={"role": old_role, "isVerified": bool(target['is_verified'])},
+            after_obj={"role": new_role, "isVerified": True if new_role == 'owner' else bool(target['is_verified'])},
             reversible=True,
             owner_only=True
+        )
+        dispatch_user_notifications(
+            cursor,
+            [target['id']],
+            category='account',
+            title=f"Tu rol fue actualizado a {role_names_es.get(new_role, new_role)}",
+            message=f"El propietario {actor['publicName']} actualizó tus permisos en la plataforma.",
+            link_area='map',
+            target_type='user',
+            target_id=target['id'],
+            exclude_user_id=actor['id'],
         )
         conn.commit()
         conn.close()
         self.send_json_response({
             "success": True,
-            "message": f"Rol de {target['display_name']} actualizado a {'Moderador' if new_role == 'moderator' else 'Usuario'}."
+            "message": f"Rol de {target['display_name']} actualizado a {role_names_es.get(new_role, new_role)}."
+        })
+
+    def handle_transfer_ownership(self, target_user_id, body):
+        """Transfiere la propiedad total al usuario destino y pasa al Owner actual a moderador o usuario."""
+        actor = self.require_auth(('owner',))
+        if not actor:
+            return
+
+        demote_self_to = (body.get('demoteSelfTo') or 'moderator').strip()
+        if demote_self_to not in ('moderator', 'user'):
+            demote_self_to = 'moderator'
+
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM users WHERE id = ?", (target_user_id,))
+        target = cursor.fetchone()
+        if not target:
+            conn.close()
+            self.send_json_response({"success": False, "error": "Usuario destino no encontrado."}, status=404)
+            return
+        if int(target['id']) == int(actor['id']):
+            conn.close()
+            self.send_json_response({"success": False, "error": "Elige otra cuenta distinta a la tuya para transferir la propiedad."}, status=400)
+            return
+        if target['is_banned']:
+            conn.close()
+            self.send_json_response({"success": False, "error": "No se puede transferir la propiedad a una cuenta suspendida."}, status=400)
+            return
+
+        old_target_role = target['role']
+        cursor.execute("UPDATE users SET role = 'owner', is_verified = 1 WHERE id = ?", (target_user_id,))
+        cursor.execute("UPDATE users SET role = ? WHERE id = ?", (demote_self_to, actor['id']))
+        record_activity(
+            cursor,
+            category='moderation',
+            action_type='user_role',
+            actor_user=actor,
+            subject_user_id=target['id'],
+            subject_name=target['display_name'],
+            target_type='user',
+            target_id=target['id'],
+            target_label=f"{target['display_name']} (@{target['username']})",
+            summary=f"Transfirió propiedad total a {target['display_name']} (antes {old_target_role}); el propietario anterior pasó a {demote_self_to}",
+            before_obj={"targetRole": old_target_role, "actorRole": "owner"},
+            after_obj={"targetRole": "owner", "actorRole": demote_self_to},
+            reversible=False,
+            owner_only=True
+        )
+        dispatch_user_notifications(
+            cursor,
+            [target['id']],
+            category='account',
+            title="Has recibido la propiedad total (Dueño / Owner) del Atlas",
+            message=f"{actor['publicName']} te transfirió el rol de Propietario principal.",
+            link_area='map',
+            target_type='user',
+            target_id=target['id'],
+            exclude_user_id=actor['id'],
+        )
+        conn.commit()
+        conn.close()
+        self.send_json_response({
+            "success": True,
+            "demotedSelfTo": demote_self_to,
+            "message": f"Propiedad transferida a {target['display_name']}. Ahora tu cuenta tiene rol {demote_self_to}."
         })
 
     def handle_update_user_ban(self, target_user_id, body):
@@ -2665,8 +3072,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         is_banned = 1 if body.get('isBanned') else 0
         ban_reason = (body.get('reason') or '').strip()
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM users WHERE id = ?", (target_user_id,))
         target = cursor.fetchone()
@@ -2756,8 +3162,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json_response({"success": False, "error": "ID de usuario inválido"}, status=400)
             return
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM users WHERE id = ?", (uid,))
         target_user = cursor.fetchone()
@@ -2842,8 +3247,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             params.extend([like, like, like, like])
 
         sql += " ORDER BY id DESC LIMIT 250"
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute(sql, params)
         rows = cursor.fetchall()
@@ -2856,8 +3260,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         if not actor:
             return
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM activity_logs WHERE id = ?", (log_id,))
         log_row = cursor.fetchone()
@@ -3075,8 +3478,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             params.append(axis_filter)
         sql += " ORDER BY axis, is_system DESC, id ASC"
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute(sql, params)
         rows = cursor.fetchall()
@@ -3150,8 +3552,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         parent_code = (body.get('parentCode') or None)
         code = (body.get('code') or generate_tag_code(axis, label_es)).strip().upper()
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         try:
             cursor.execute(
@@ -3190,8 +3591,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         if not user:
             return
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM tags WHERE id = ?", (tag_id,))
         existing = cursor.fetchone()
@@ -3226,8 +3626,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         status_filter = (query.get('status', ['pending'])[0] or 'pending').strip()
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         if status_filter == 'all':
             cursor.execute("SELECT * FROM emergent_tag_candidates ORDER BY frequency DESC, id DESC")
@@ -3259,8 +3658,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json_response({"success": False, "error": "Acción inválida (usa approve o reject)."}, status=400)
             return
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM emergent_tag_candidates WHERE id = ?", (cand_id,))
         cand = cursor.fetchone()
@@ -3328,8 +3726,7 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
         except Exception:
             limit = 6
 
-        conn = sqlite3.connect(DB_PATH)
-        conn.row_factory = sqlite3.Row
+        conn = get_db_connection()
         cursor = conn.cursor()
 
         cursor.execute("SELECT * FROM tags WHERE is_active = 1")
@@ -3384,10 +3781,701 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             "suggestions": suggestions,
         })
 
+    # =========================================================================
+    # Biblioteca de Investigaciones (/api/library) y Foro (/api/forum)
+    # =========================================================================
+
+    def handle_get_library(self, query):
+        user = self.get_current_user()
+        is_staff = bool(user and user['role'] in ('moderator', 'owner'))
+        req_status = (query.get('status', ['approved'])[0] or 'approved').strip()
+        mine_only = query.get('mine', ['0'])[0] == '1'
+        category = (query.get('category', [''])[0] or '').strip()
+        q = (query.get('q', [''])[0] or '').strip()
+
+        conn = get_db_connection()
+        cursor = conn.cursor()
+
+        sql = """
+            SELECT l.*, u.username AS u_username, u.display_name AS u_display_name, u.name_display_mode AS u_name_mode
+            FROM library_items l
+            LEFT JOIN users u ON u.id = l.submitted_by_user_id
+            WHERE 1=1
+        """
+        params = []
+        if mine_only and user:
+            sql += " AND l.submitted_by_user_id = ?"
+            params.append(user['id'])
+        elif is_staff:
+            if req_status != 'all':
+                sql += " AND l.status = ?"
+                params.append(req_status)
+        else:
+            sql += " AND l.status = 'approved'"
+
+        if category and category != 'all':
+            sql += " AND l.category = ?"
+            params.append(category)
+
+        if q:
+            like = f"%{q}%"
+            sql += " AND (l.title LIKE ? OR l.authors LIKE ? OR l.summary LIKE ? OR l.country LIKE ? OR l.tags LIKE ?)"
+            params.extend([like, like, like, like, like])
+
+        sql += " ORDER BY l.id DESC"
+        cursor.execute(sql, params)
+        rows = cursor.fetchall()
+        items = []
+        for r in rows:
+            pub_name = get_public_user_label(r['u_username'], r['u_display_name'], r['u_name_mode']) if r['u_username'] else r['submitted_by_name']
+            items.append(serialize_library_row(r, pub_name))
+        conn.close()
+        self.send_json_response({"success": True, "items": items})
+
+    def _save_library_record(self, user, title, authors, summary, category, country, tags, resource_type, external_url, stored_filename, original_filename, mime_type, file_size):
+        if category not in VALID_LIBRARY_CATEGORIES:
+            category = VALID_LIBRARY_CATEGORIES[0]
+        initial_status = 'approved' if user['role'] in ('moderator', 'owner') else 'pending'
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            INSERT INTO library_items (
+                title, authors, summary, category, country, tags, resource_type,
+                external_url, stored_filename, original_filename, mime_type, file_size,
+                submitted_by_user_id, submitted_by_name, status, moderation_note, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)
+            """,
+            (
+                title, authors, summary, category, country, tags, resource_type,
+                external_url, stored_filename, original_filename, mime_type, file_size,
+                user['id'], user['publicName'], initial_status, now_iso
+            )
+        )
+        item_id = cursor.lastrowid
+        cursor.execute("SELECT * FROM library_items WHERE id = ?", (item_id,))
+        row = cursor.fetchone()
+        conn.commit()
+        conn.close()
+        return serialize_library_row(row, user['publicName']), initial_status
+
+    def handle_create_library_item_multipart(self, content_type, raw_bytes):
+        user = self.require_auth(('user', 'moderator', 'owner'))
+        if not user:
+            return
+
+        fields, files = parse_multipart_form_data(content_type, raw_bytes)
+        title = (fields.get('title') or '').strip()
+        authors = (fields.get('authors') or user['publicName']).strip()
+        summary = (fields.get('summary') or '').strip()
+        category = (fields.get('category') or VALID_LIBRARY_CATEGORIES[0]).strip()
+        country = (fields.get('country') or '').strip()
+        tags = (fields.get('tags') or '').strip()
+        external_url = (fields.get('externalUrl') or '').strip()
+
+        if len(title) < 3 or len(summary) < 10:
+            self.send_json_response({"success": False, "error": "Título (mín. 3) y resumen (mín. 10 caracteres) son obligatorios."}, status=400)
+            return
+
+        file_info = files.get('file')
+        if file_info and len(file_info.get('data') or b'') > 0:
+            raw_file = file_info['data']
+            if len(raw_file) > MAX_LIBRARY_UPLOAD_BYTES:
+                self.send_json_response({
+                    "success": False,
+                    "error": f"El archivo supera el máximo permitido de {MAX_LIBRARY_UPLOAD_BYTES // (1024 * 1024)} MB."
+                }, status=413)
+                return
+            ext, mime, res_type = detect_safe_library_mime(file_info.get('filename', ''), raw_file)
+            if not ext:
+                self.send_json_response({
+                    "success": False,
+                    "error": "Formato inválido. Solo se aceptan PDF, PNG, JPG o WEBP reales."
+                }, status=400)
+                return
+            os.makedirs(UPLOADS_DIR, exist_ok=True)
+            stored_name = generate_stored_filename(ext)
+            dest_path = os.path.join(UPLOADS_DIR, stored_name)
+            with open(dest_path, 'wb') as fh:
+                fh.write(raw_file)
+            item, status_val = self._save_library_record(
+                user, title, authors, summary, category, country, tags,
+                res_type, external_url, stored_name, sanitize_original_filename(file_info.get('filename', '')),
+                mime, len(raw_file)
+            )
+            msg = "Publicación agregada a la Biblioteca." if status_val == 'approved' else "Investigación subida y enviada a revisión por Moderación."
+            self.send_json_response({"success": True, "item": item, "message": msg}, status=201)
+            return
+
+        if not external_url or not external_url.startswith(('http://', 'https://')):
+            self.send_json_response({
+                "success": False,
+                "error": "Adjunta un archivo (PDF/imagen) o indica un enlace externo válido (https://...)."
+            }, status=400)
+            return
+
+        item, status_val = self._save_library_record(
+            user, title, authors, summary, category, country, tags,
+            'link', external_url, '', '', '', 0
+        )
+        msg = "Publicación agregada a la Biblioteca." if status_val == 'approved' else "Investigación enviada a revisión por Moderación."
+        self.send_json_response({"success": True, "item": item, "message": msg}, status=201)
+
+    def handle_create_library_item_json(self, body):
+        user = self.require_auth(('user', 'moderator', 'owner'))
+        if not user:
+            return
+        title = (body.get('title') or '').strip()
+        authors = (body.get('authors') or user['publicName']).strip()
+        summary = (body.get('summary') or '').strip()
+        category = (body.get('category') or VALID_LIBRARY_CATEGORIES[0]).strip()
+        country = (body.get('country') or '').strip()
+        tags = (body.get('tags') or '').strip()
+        external_url = (body.get('externalUrl') or '').strip()
+
+        if len(title) < 3 or len(summary) < 10:
+            self.send_json_response({"success": False, "error": "Título y resumen obligatorios."}, status=400)
+            return
+        if not external_url or not external_url.startswith(('http://', 'https://')):
+            self.send_json_response({"success": False, "error": "Indica un enlace externo válido (http/https) o sube un archivo PDF/imagen."}, status=400)
+            return
+
+        item, status_val = self._save_library_record(
+            user, title, authors, summary, category, country, tags,
+            'link', external_url, '', '', '', 0
+        )
+        msg = "Publicación agregada a la Biblioteca." if status_val == 'approved' else "Investigación enviada a revisión por Moderación."
+        self.send_json_response({"success": True, "item": item, "message": msg}, status=201)
+
+    def handle_get_library_file(self, item_id):
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM library_items WHERE id = ?", (item_id,))
+        row = cursor.fetchone()
+        conn.close()
+        if not row or not row['stored_filename']:
+            self.send_error(404, "Archivo no encontrado")
+            return
+
+        if row['status'] != 'approved':
+            user = self.get_current_user()
+            is_owner_or_author = bool(
+                user and (user['role'] in ('moderator', 'owner') or user['id'] == row['submitted_by_user_id'])
+            )
+            if not is_owner_or_author:
+                self.send_error(403, "Documento en revisión")
+                return
+
+        safe_name = os.path.basename(row['stored_filename'])
+        file_path = os.path.join(UPLOADS_DIR, safe_name)
+        if not os.path.isfile(file_path):
+            self.send_error(404, "Archivo no disponible en disco")
+            return
+
+        with open(file_path, 'rb') as fh:
+            data = fh.read()
+        disp_name = sanitize_original_filename(row['original_filename'] or safe_name)
+        self.send_response(200)
+        self.send_header('Content-Type', row['mime_type'] or 'application/octet-stream')
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Content-Disposition', f'inline; filename="{disp_name}"')
+        self.end_headers()
+        self.wfile.write(data)
+
+    def handle_moderate_library_item(self, item_id, body):
+        actor = self.require_auth(('moderator', 'owner'))
+        if not actor:
+            return
+        new_status = (body.get('status') or '').strip()
+        note = (body.get('note') or '').strip()
+        if new_status not in ('approved', 'rejected', 'hidden', 'pending'):
+            self.send_json_response({"success": False, "error": "Estado inválido."}, status=400)
+            return
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM library_items WHERE id = ?", (item_id,))
+        existing = cursor.fetchone()
+        if not existing:
+            conn.close()
+            self.send_json_response({"success": False, "error": "Publicación no encontrada."}, status=404)
+            return
+        cursor.execute("UPDATE library_items SET status = ?, moderation_note = ? WHERE id = ?", (new_status, note, item_id))
+        if existing['submitted_by_user_id']:
+            lib_labels = {
+                'approved': 'aprobada en Biblioteca',
+                'rejected': 'rechazada en revisión',
+                'hidden': 'ocultada en revisión',
+                'pending': 'devuelta a revisión',
+            }
+            dispatch_user_notifications(
+                cursor,
+                [existing['submitted_by_user_id']],
+                category='library',
+                title=f"Tu investigación \"{existing['title']}\" fue {lib_labels.get(new_status, new_status)}",
+                message=(f"Nota: {note}" if note else "Consulta los detalles en la Biblioteca de Investigaciones."),
+                link_area='library',
+                target_type='library_item',
+                target_id=existing['id'],
+                exclude_user_id=actor['id'],
+            )
+        conn.commit()
+        conn.close()
+        self.send_json_response({"success": True, "message": "Estado de publicación actualizado."})
+
+    def handle_delete_library_item(self, item_id):
+        actor = self.require_auth(('user', 'moderator', 'owner'))
+        if not actor:
+            return
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM library_items WHERE id = ?", (item_id,))
+        row = cursor.fetchone()
+        if not row:
+            conn.close()
+            self.send_json_response({"success": False, "error": "Publicación no encontrada."}, status=404)
+            return
+        if actor['role'] not in ('moderator', 'owner') and int(row['submitted_by_user_id'] or 0) != int(actor['id']):
+            conn.close()
+            self.send_json_response({"success": False, "error": "No tienes permisos para eliminar esta publicación."}, status=403)
+            return
+        stored_name = row['stored_filename']
+        cursor.execute("DELETE FROM library_items WHERE id = ?", (item_id,))
+        conn.commit()
+        conn.close()
+        if stored_name:
+            fpath = os.path.join(UPLOADS_DIR, os.path.basename(stored_name))
+            if os.path.isfile(fpath):
+                try:
+                    os.remove(fpath)
+                except OSError:
+                    pass
+        self.send_json_response({"success": True, "message": "Publicación eliminada."})
+
+    def handle_get_forum_threads(self, query):
+        user = self.get_current_user()
+        uid = int(user['id']) if user else 0
+        is_staff = bool(user and user['role'] in ('moderator', 'owner'))
+        include_hidden = is_staff and query.get('includeHidden', ['0'])[0] == '1'
+        category = (query.get('category', [''])[0] or '').strip()
+        q = (query.get('q', [''])[0] or '').strip()
+        sort_mode = (query.get('sort', ['recent'])[0] or 'recent').strip().lower()
+        song_id_raw = (query.get('songId', [''])[0] or '').strip()
+
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        sql = """
+            SELECT t.*,
+                   u.username AS u_username, u.display_name AS u_display_name, u.name_display_mode AS u_name_mode,
+                   s.title AS song_title, s.artist AS song_artist,
+                   (SELECT COUNT(*) FROM forum_posts p WHERE p.thread_id = t.id AND p.status = 'approved') AS reply_count,
+                   (SELECT COUNT(*) FROM forum_thread_likes l WHERE l.thread_id = t.id) AS likes_count,
+                   EXISTS(SELECT 1 FROM forum_user_pins up WHERE up.thread_id = t.id AND up.user_id = ?) AS user_pinned,
+                   EXISTS(SELECT 1 FROM forum_thread_likes ul WHERE ul.thread_id = t.id AND ul.user_id = ?) AS user_liked
+            FROM forum_threads t
+            LEFT JOIN users u ON u.id = t.author_user_id
+            LEFT JOIN songs s ON s.id = t.related_song_id
+            WHERE 1=1
+        """
+        params = [uid, uid]
+        if not include_hidden:
+            sql += " AND t.status = 'approved'"
+        if category and category != 'all':
+            sql += " AND t.category = ?"
+            params.append(category)
+        if song_id_raw.isdigit():
+            sql += " AND t.related_song_id = ?"
+            params.append(int(song_id_raw))
+        if q:
+            like = f"%{q}%"
+            sql += " AND (t.title LIKE ? OR t.body LIKE ? OR t.category LIKE ? OR COALESCE(s.title, '') LIKE ?)"
+            params.extend([like, like, like, like])
+
+        if sort_mode == 'popular':
+            sql += " ORDER BY user_pinned DESC, ((likes_count * 2) + reply_count) DESC, reply_count DESC, t.updated_at DESC, t.id DESC"
+        else:
+            sql += " ORDER BY user_pinned DESC, t.updated_at DESC, t.id DESC"
+
+        cursor.execute(sql, params)
+        threads = []
+        for r in cursor.fetchall():
+            pub = get_public_user_label(r['u_username'], r['u_display_name'], r['u_name_mode']) if r['u_username'] else r['author_name']
+            replies = int(r['reply_count'] or 0)
+            likes = int(r['likes_count'] or 0)
+            score = (likes * 2) + replies
+            threads.append({
+                "id": r['id'],
+                "title": r['title'],
+                "body": r['body'],
+                "category": r['category'],
+                "relatedSongId": r['related_song_id'],
+                "relatedSongTitle": r['song_title'] or "",
+                "relatedSongArtist": r['song_artist'] or "",
+                "relatedCommentId": r['related_comment_id'],
+                "authorUserId": r['author_user_id'],
+                "authorName": pub,
+                "authorRole": r['author_role'],
+                "userPinned": bool(r['user_pinned']),
+                "userLiked": bool(r['user_liked']),
+                "likesCount": likes,
+                "replyCount": replies,
+                "interactionScore": score,
+                "isPopular": score >= 2,
+                "status": r['status'],
+                "createdAt": r['created_at'],
+                "updatedAt": r['updated_at'],
+            })
+        conn.close()
+        self.send_json_response({"success": True, "threads": threads})
+
+    def handle_get_forum_thread_detail(self, thread_id):
+        user = self.get_current_user()
+        uid = int(user['id']) if user else 0
+        is_staff = bool(user and user['role'] in ('moderator', 'owner'))
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT t.*,
+                   u.username AS u_username, u.display_name AS u_display_name, u.name_display_mode AS u_name_mode,
+                   s.title AS song_title, s.artist AS song_artist,
+                   (SELECT COUNT(*) FROM forum_posts p WHERE p.thread_id = t.id AND p.status = 'approved') AS reply_count,
+                   (SELECT COUNT(*) FROM forum_thread_likes l WHERE l.thread_id = t.id) AS likes_count,
+                   EXISTS(SELECT 1 FROM forum_user_pins up WHERE up.thread_id = t.id AND up.user_id = ?) AS user_pinned,
+                   EXISTS(SELECT 1 FROM forum_thread_likes ul WHERE ul.thread_id = t.id AND ul.user_id = ?) AS user_liked
+            FROM forum_threads t
+            LEFT JOIN users u ON u.id = t.author_user_id
+            LEFT JOIN songs s ON s.id = t.related_song_id
+            WHERE t.id = ?
+            """,
+            (uid, uid, thread_id)
+        )
+        t = cursor.fetchone()
+        if not t or (t['status'] != 'approved' and not is_staff):
+            conn.close()
+            self.send_json_response({"success": False, "error": "Hilo no encontrado."}, status=404)
+            return
+
+        sql_posts = """
+            SELECT p.*, u.username AS u_username, u.display_name AS u_display_name, u.name_display_mode AS u_name_mode
+            FROM forum_posts p
+            LEFT JOIN users u ON u.id = p.author_user_id
+            WHERE p.thread_id = ?
+        """
+        if not is_staff:
+            sql_posts += " AND p.status = 'approved'"
+        sql_posts += " ORDER BY p.id ASC"
+        cursor.execute(sql_posts, (thread_id,))
+        posts = []
+        for p in cursor.fetchall():
+            pub_p = get_public_user_label(p['u_username'], p['u_display_name'], p['u_name_mode']) if p['u_username'] else p['author_name']
+            posts.append({
+                "id": p['id'],
+                "threadId": p['thread_id'],
+                "authorUserId": p['author_user_id'],
+                "authorName": pub_p,
+                "authorRole": p['author_role'],
+                "content": p['content'],
+                "status": p['status'],
+                "createdAt": p['created_at'],
+            })
+        pub_t = get_public_user_label(t['u_username'], t['u_display_name'], t['u_name_mode']) if t['u_username'] else t['author_name']
+        replies = int(t['reply_count'] or 0)
+        likes = int(t['likes_count'] or 0)
+        score = (likes * 2) + replies
+        conn.close()
+        self.send_json_response({
+            "success": True,
+            "thread": {
+                "id": t['id'],
+                "title": t['title'],
+                "body": t['body'],
+                "category": t['category'],
+                "relatedSongId": t['related_song_id'],
+                "relatedSongTitle": t['song_title'] or "",
+                "relatedSongArtist": t['song_artist'] or "",
+                "relatedCommentId": t['related_comment_id'],
+                "authorUserId": t['author_user_id'],
+                "authorName": pub_t,
+                "authorRole": t['author_role'],
+                "userPinned": bool(t['user_pinned']),
+                "userLiked": bool(t['user_liked']),
+                "likesCount": likes,
+                "replyCount": replies,
+                "interactionScore": score,
+                "isPopular": score >= 2,
+                "status": t['status'],
+                "createdAt": t['created_at'],
+                "updatedAt": t['updated_at'],
+            },
+            "posts": posts,
+        })
+
+    def handle_create_forum_thread(self, body):
+        user = self.require_auth(('user', 'moderator', 'owner'))
+        if not user:
+            return
+        title = (body.get('title') or '').strip()
+        text = (body.get('body') or '').strip()
+        category = (body.get('category') or VALID_FORUM_CATEGORIES[0]).strip()
+        if category not in VALID_FORUM_CATEGORIES:
+            category = VALID_FORUM_CATEGORIES[0]
+        if len(title) < 4 or len(text) < 10:
+            self.send_json_response({"success": False, "error": "Título (mín. 4) y contenido (mín. 10 caracteres) son obligatorios."}, status=400)
+            return
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            INSERT INTO forum_threads (
+                title, body, category, related_song_id, related_comment_id, author_user_id,
+                author_name, author_role, is_pinned, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'approved', ?, ?)
+            """,
+            (
+                title,
+                text,
+                category,
+                body.get('relatedSongId'),
+                body.get('relatedCommentId'),
+                user['id'],
+                user['publicName'],
+                user['role'],
+                now_iso,
+                now_iso,
+            )
+        )
+        new_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        self.send_json_response({"success": True, "threadId": new_id, "message": "Tema publicado en el Foro."}, status=201)
+
+    def handle_create_forum_post(self, thread_id, body):
+        user = self.require_auth(('user', 'moderator', 'owner'))
+        if not user:
+            return
+        content = (body.get('content') or '').strip()
+        if len(content) < 2:
+            self.send_json_response({"success": False, "error": "Escribe una respuesta antes de publicar."}, status=400)
+            return
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, title, author_user_id, status FROM forum_threads WHERE id = ?", (thread_id,))
+        thread = cursor.fetchone()
+        if not thread or thread['status'] != 'approved':
+            conn.close()
+            self.send_json_response({"success": False, "error": "El hilo no existe o está oculto."}, status=404)
+            return
+        cursor.execute(
+            """
+            INSERT INTO forum_posts (thread_id, author_user_id, author_name, author_role, content, status, created_at)
+            VALUES (?, ?, ?, ?, ?, 'approved', ?)
+            """,
+            (thread_id, user['id'], user['publicName'], user['role'], content, now_iso)
+        )
+        cursor.execute("UPDATE forum_threads SET updated_at = ? WHERE id = ?", (now_iso, thread_id))
+        cursor.execute(
+            "SELECT DISTINCT author_user_id FROM forum_posts WHERE thread_id = ? AND author_user_id IS NOT NULL AND status = 'approved'",
+            (thread_id,),
+        )
+        forum_participants = [r[0] for r in cursor.fetchall()]
+        if thread['author_user_id']:
+            forum_participants.append(thread['author_user_id'])
+        dispatch_user_notifications(
+            cursor,
+            forum_participants,
+            category='forum',
+            title=f"{user['publicName']} respondió en \"{thread['title']}\"",
+            message=content[:180],
+            link_area='forum',
+            target_type='forum_thread',
+            target_id=int(thread_id),
+            exclude_user_id=user['id'],
+        )
+        conn.commit()
+        conn.close()
+        self.send_json_response({"success": True, "message": "Respuesta publicada."}, status=201)
+
+    def handle_toggle_forum_pin(self, thread_id):
+        """Permite a cada usuario fijar o desfijar un hilo según su interés personal."""
+        user = self.require_auth(('user', 'moderator', 'owner'))
+        if not user:
+            return
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT id FROM forum_threads WHERE id = ? AND status = 'approved'", (thread_id,))
+        if not cursor.fetchone():
+            conn.close()
+            self.send_json_response({"success": False, "error": "Hilo no encontrado."}, status=404)
+            return
+        cursor.execute("SELECT 1 FROM forum_user_pins WHERE user_id = ? AND thread_id = ?", (user['id'], thread_id))
+        if cursor.fetchone():
+            cursor.execute("DELETE FROM forum_user_pins WHERE user_id = ? AND thread_id = ?", (user['id'], thread_id))
+            pinned = False
+        else:
+            cursor.execute("INSERT INTO forum_user_pins (user_id, thread_id, created_at) VALUES (?, ?, ?)", (user['id'], thread_id, now_iso))
+            pinned = True
+        conn.commit()
+        conn.close()
+        self.send_json_response({"success": True, "userPinned": pinned})
+
+    def handle_toggle_forum_like(self, thread_id):
+        """Registra apoyo/interés en un hilo para alimentar la popularidad del foro."""
+        user = self.require_auth(('user', 'moderator', 'owner'))
+        if not user:
+            return
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT id FROM forum_threads WHERE id = ? AND status = 'approved'", (thread_id,))
+        if not cursor.fetchone():
+            conn.close()
+            self.send_json_response({"success": False, "error": "Hilo no encontrado."}, status=404)
+            return
+        cursor.execute("SELECT 1 FROM forum_thread_likes WHERE user_id = ? AND thread_id = ?", (user['id'], thread_id))
+        if cursor.fetchone():
+            cursor.execute("DELETE FROM forum_thread_likes WHERE user_id = ? AND thread_id = ?", (user['id'], thread_id))
+            liked = False
+        else:
+            cursor.execute("INSERT INTO forum_thread_likes (user_id, thread_id, created_at) VALUES (?, ?, ?)", (user['id'], thread_id, now_iso))
+            liked = True
+        cursor.execute("SELECT COUNT(*) FROM forum_thread_likes WHERE thread_id = ?", (thread_id,))
+        likes_count = int(cursor.fetchone()[0] or 0)
+        cursor.execute("SELECT COUNT(*) FROM forum_posts WHERE thread_id = ? AND status = 'approved'", (thread_id,))
+        reply_count = int(cursor.fetchone()[0] or 0)
+        conn.commit()
+        conn.close()
+        score = (likes_count * 2) + reply_count
+        self.send_json_response({
+            "success": True,
+            "userLiked": liked,
+            "likesCount": likes_count,
+            "interactionScore": score,
+            "isPopular": score >= 2,
+        })
+
+    def handle_moderate_forum_thread(self, thread_id, body):
+        actor = self.require_auth(('moderator', 'owner'))
+        if not actor:
+            return
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM forum_threads WHERE id = ?", (thread_id,))
+        t = cursor.fetchone()
+        if not t:
+            conn.close()
+            self.send_json_response({"success": False, "error": "Hilo no encontrado."}, status=404)
+            return
+        status_val = body.get('status', t['status'])
+        if status_val not in ('approved', 'hidden'):
+            status_val = t['status']
+        cursor.execute("UPDATE forum_threads SET status = ? WHERE id = ?", (status_val, thread_id))
+        conn.commit()
+        conn.close()
+        self.send_json_response({"success": True, "message": "Estado de moderación del hilo actualizado."})
+
+    def handle_delete_forum_thread(self, thread_id):
+        actor = self.require_auth(('user', 'moderator', 'owner'))
+        if not actor:
+            return
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM forum_threads WHERE id = ?", (thread_id,))
+        t = cursor.fetchone()
+        if not t:
+            conn.close()
+            self.send_json_response({"success": False, "error": "Hilo no encontrado."}, status=404)
+            return
+        if actor['role'] not in ('moderator', 'owner') and int(t['author_user_id'] or 0) != int(actor['id']):
+            conn.close()
+            self.send_json_response({"success": False, "error": "Sin permisos para eliminar este hilo."}, status=403)
+            return
+        cursor.execute("DELETE FROM forum_threads WHERE id = ?", (thread_id,))
+        conn.commit()
+        conn.close()
+        self.send_json_response({"success": True, "message": "Hilo eliminado."})
+
+    def handle_delete_forum_post(self, post_id):
+        actor = self.require_auth(('user', 'moderator', 'owner'))
+        if not actor:
+            return
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM forum_posts WHERE id = ?", (post_id,))
+        p = cursor.fetchone()
+        if not p:
+            conn.close()
+            self.send_json_response({"success": False, "error": "Respuesta no encontrada."}, status=404)
+            return
+        if actor['role'] not in ('moderator', 'owner') and int(p['author_user_id'] or 0) != int(actor['id']):
+            conn.close()
+            self.send_json_response({"success": False, "error": "Sin permisos para eliminar esta respuesta."}, status=403)
+            return
+        cursor.execute("DELETE FROM forum_posts WHERE id = ?", (post_id,))
+        conn.commit()
+        conn.close()
+        self.send_json_response({"success": True, "message": "Respuesta eliminada."})
+
+    def handle_get_notifications(self):
+        user = self.require_auth(('user', 'moderator', 'owner'))
+        if not user:
+            return
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT COUNT(*) FROM notifications WHERE user_id = ? AND is_read = 0",
+            (user['id'],),
+        )
+        unread_count = cursor.fetchone()[0]
+        cursor.execute(
+            "SELECT * FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 40",
+            (user['id'],),
+        )
+        items = [serialize_notification_row(r) for r in cursor.fetchall()]
+        conn.close()
+        smtp_active = SmtpEmailChannel().is_enabled()
+        self.send_json_response({
+            "success": True,
+            "unreadCount": unread_count,
+            "notifications": items,
+            "emailDeliveryMode": "smtp" if smtp_active else "in_app_only",
+        })
+
+    def handle_mark_notification_read(self, notif_id):
+        user = self.require_auth(('user', 'moderator', 'owner'))
+        if not user:
+            return
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?",
+            (notif_id, user['id']),
+        )
+        conn.commit()
+        conn.close()
+        self.send_json_response({"success": True})
+
+    def handle_mark_all_notifications_read(self):
+        user = self.require_auth(('user', 'moderator', 'owner'))
+        if not user:
+            return
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_read = 0",
+            (user['id'],),
+        )
+        conn.commit()
+        conn.close()
+        self.send_json_response({"success": True})
+
     def handle_health(self):
         """Prueba de humo: verifica disponibilidad del servidor y lectura de SQLite."""
         try:
-            conn = sqlite3.connect(DB_PATH)
+            conn = get_db_connection()
             cursor = conn.cursor()
             cursor.execute("SELECT COUNT(*) FROM songs")
             songs_count = cursor.fetchone()[0]
@@ -3395,23 +4483,25 @@ class MusicalAtlasHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json_response({
                 "status": "ok",
                 "service": "atlas-musical-geografico",
+                "version": APP_VERSION,
                 "db": "ok",
                 "songs": songs_count,
                 "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
             }, status=200)
         except Exception as exc:
+            app_env_now = (os.environ.get("APP_ENV") or APP_ENV or "development").strip().lower()
             self.send_json_response({
                 "status": "error",
                 "service": "atlas-musical-geografico",
                 "db": "error",
-                "detail": str(exc)
+                "detail": "database unavailable" if app_env_now == "production" else str(exc)
             }, status=503)
 
     def handle_get_stats(self):
-        conn = sqlite3.connect(DB_PATH)
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT status, COUNT(*) FROM songs GROUP BY status")
-        counts = dict(cursor.fetchall())
+        counts = {row[0]: row[1] for row in cursor.fetchall()}
         cursor.execute("SELECT COUNT(*) FROM comments")
         total_comments = cursor.fetchone()[0]
         conn.close()
@@ -3435,8 +4525,9 @@ if __name__ == '__main__':
     init_db()
     socketserver.ThreadingTCPServer.allow_reuse_address = True
     socketserver.ThreadingTCPServer.daemon_threads = True
-    print(f"Iniciando Servidor Atlas Musical Geográfico en http://localhost:{PORT}")
-    with socketserver.ThreadingTCPServer(("", PORT), MusicalAtlasHandler) as httpd:
+    bind_label = HOST or "0.0.0.0"
+    print(f"Iniciando Servidor Atlas Musical Geográfico ({APP_ENV}) en http://{bind_label}:{PORT}")
+    with socketserver.ThreadingTCPServer((HOST, PORT), MusicalAtlasHandler) as httpd:
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:

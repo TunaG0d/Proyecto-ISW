@@ -1,0 +1,17 @@
+services:
+  atlas-musical:
+    build: .
+    container_name: atlas-musical-geografico
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8000}:8000"
+    env_file:
+      - .env
+    environment:
+      DB_PATH: /data/database.db
+      UPLOADS_DIR: /data/uploads
+    volumes:
+      - atlas_data:/data
+
+volumes:
+  atlas_data:

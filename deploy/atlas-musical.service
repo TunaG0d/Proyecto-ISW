@@ -1,0 +1,21 @@
+# Servicio systemd para servidores Ubuntu / Debian sin Docker
+# Copiar a /etc/systemd/system/atlas-musical.service y ajustar User/WorkingDirectory/EnvironmentFile.
+
+[Unit]
+Description=Atlas Musical Geografico Backend Service
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/atlas-musical
+EnvironmentFile=/etc/atlas-musical/.env
+ExecStart=/usr/bin/python3 -u /opt/atlas-musical/server.py
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
