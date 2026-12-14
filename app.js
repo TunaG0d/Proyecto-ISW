@@ -3945,8 +3945,23 @@ function initNavigation() {
     syncResponsiveViewportLayout();
     window.addEventListener('resize', syncResponsiveViewportLayout);
 
+    // En móvil, iniciar con el panel contraído para dejar el mapa visible tras entrar o iniciar sesión
+    window.collapseSidebarForMobileIfNeeded = () => {
+        if (window.innerWidth <= 768 && sidebarDual) {
+            sidebarDual.classList.add('collapsed');
+            updateSidebarButtonsUI();
+            if (map) {
+                setTimeout(() => map.invalidateSize({ animate: false }), 160);
+            }
+        }
+    };
+    if (window.innerWidth <= 768 && sidebarDual) {
+        sidebarDual.classList.add('collapsed');
+    }
+
     if (sidebarResizer && categoryPanel) {
         let isDragging = false;
+        let willCollapseOnDrop = false;
         const railEl = document.querySelector('.icon-rail');
         const resizerBadge = document.getElementById('resizer-live-badge');
 
@@ -3954,8 +3969,10 @@ function initNavigation() {
             if (e.button !== undefined && e.button !== 0) return;
             e.preventDefault();
             isDragging = true;
+            willCollapseOnDrop = false;
             document.body.classList.add('is-resizing');
             sidebarResizer.classList.add('resizing');
+            sidebarResizer.classList.remove('will-collapse');
             categoryPanel.classList.add('no-transition');
         };
 
@@ -3967,7 +3984,23 @@ function initNavigation() {
             const targetWidth = isDockRight
                 ? window.innerWidth - e.clientX - railWidth
                 : e.clientX - railWidth;
+            const minAllowed = window.innerWidth <= 680 ? 220 : 260;
+            const collapseThreshold = Math.max(85, minAllowed - 65);
 
+            if (targetWidth < collapseThreshold) {
+                willCollapseOnDrop = true;
+                sidebarResizer.classList.add('will-collapse');
+                categoryPanel.style.opacity = '0.42';
+                categoryPanel.style.width = `${Math.max(44, Math.round(targetWidth))}px`;
+                if (resizerBadge) {
+                    resizerBadge.textContent = isDockRight ? 'Soltar para contraer →' : '← Soltar para contraer';
+                }
+                return;
+            }
+
+            willCollapseOnDrop = false;
+            sidebarResizer.classList.remove('will-collapse');
+            categoryPanel.style.opacity = '';
             applySidebarWidth(targetWidth, false, false);
 
             if (resizerBadge) {
@@ -3980,10 +4013,27 @@ function initNavigation() {
             if (!isDragging) return;
             isDragging = false;
             document.body.classList.remove('is-resizing');
-            sidebarResizer.classList.remove('resizing');
+            sidebarResizer.classList.remove('resizing', 'will-collapse');
             categoryPanel.classList.remove('no-transition');
+            categoryPanel.style.opacity = '';
 
             if (resizerBadge) resizerBadge.textContent = '↔ Ajustar ancho';
+
+            if (willCollapseOnDrop && sidebarDual) {
+                willCollapseOnDrop = false;
+                let restoreW = 380;
+                try {
+                    const saved = parseInt(localStorage.getItem('atlas_sidebar_width') || '', 10);
+                    if (Number.isFinite(saved) && saved >= 220) restoreW = saved;
+                } catch (_err) { }
+                applySidebarWidth(restoreW, false, false);
+                sidebarDual.classList.add('collapsed');
+                updateSidebarButtonsUI();
+                if (map) {
+                    setTimeout(() => map.invalidateSize({ animate: false }), 280);
+                }
+                return;
+            }
 
             applySidebarWidth(categoryPanel.offsetWidth || 380, true, true);
             if (map) map.invalidateSize({ animate: false });
@@ -4073,8 +4123,10 @@ function syncPanelStickyNav() {
         cancelBtn.classList.toggle('hidden', !showCancel);
     }
     if (backBtn) {
-        const canGoBack = navHistoryStack.length > 0 || currentActiveTab !== 'search';
-        backBtn.disabled = !canGoBack;
+        const isRootSearch = navHistoryStack.length === 0 && currentActiveTab === 'search';
+        backBtn.disabled = false;
+        backBtn.title = isRootSearch ? 'Contraer menú lateral' : 'Volver al menú o función anterior';
+        backBtn.setAttribute('aria-label', backBtn.title);
     }
 }
 
@@ -4157,6 +4209,12 @@ window.goBackTab = function () {
 
     if (currentActiveTab !== 'search') {
         switchTab('search', { pushHistory: false });
+    } else if (sidebarDual && !sidebarDual.classList.contains('collapsed')) {
+        sidebarDual.classList.add('collapsed');
+        updateSidebarButtonsUI();
+        if (map) {
+            setTimeout(() => map.invalidateSize({ animate: false }), 280);
+        }
     } else {
         syncPanelStickyNav();
     }
@@ -5884,6 +5942,9 @@ async function handleAuthSuccess(token, user) {
     closeAuthModal();
     applyRoleUI();
     await syncWithBackend();
+    if (typeof window.collapseSidebarForMobileIfNeeded === 'function') {
+        window.collapseSidebarForMobileIfNeeded();
+    }
     if (typeof window.onWelcomeAuthCompleted === 'function') {
         window.onWelcomeAuthCompleted();
     }

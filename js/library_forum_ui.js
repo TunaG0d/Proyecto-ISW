@@ -226,7 +226,7 @@
             <div class="ws-toolbar ws-card">
                 <div class="ws-search-wrap">
                     <i data-lucide="search"></i>
-                    <input type="text" id="lib-search-input" value="${esc(libQuery)}" placeholder="Buscar por título, autor, país o tema...">
+                    <input type="text" id="lib-search-input" class="ws-search-input" value="${esc(libQuery)}" placeholder="Buscar por título, autor, país o tema...">
                 </div>
                 <select id="lib-cat-select" class="ws-select" aria-label="Filtrar categoría">
                     <option value="all" ${libFilterCat === 'all' ? 'selected' : ''}>Todas las categorías</option>
@@ -562,7 +562,7 @@
             <div class="ws-toolbar ws-card">
                 <div class="ws-search-wrap">
                     <i data-lucide="search"></i>
-                    <input type="text" id="forum-search-input" value="${esc(forumQuery)}" placeholder="Buscar temas o palabras clave...">
+                    <input type="text" id="forum-search-input" class="ws-search-input" value="${esc(forumQuery)}" placeholder="Buscar temas o palabras clave...">
                 </div>
                 <div class="ws-pill-row" aria-label="Ordenar hilos">
                     <button type="button" class="ws-filter-pill ${forumSort === 'recent' ? 'active' : ''}" data-forum-sort="recent">Recientes</button>

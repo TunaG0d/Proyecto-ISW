@@ -239,6 +239,9 @@
         if (modal) modal.classList.add('hidden');
         window.closeWelcomeGate();
         window.switchAppArea(areaTarget);
+        if (areaTarget === 'map' && typeof window.collapseSidebarForMobileIfNeeded === 'function') {
+            window.collapseSidebarForMobileIfNeeded();
+        }
         window.refreshWelcomeAndWorkspaceLabels();
     }
 
