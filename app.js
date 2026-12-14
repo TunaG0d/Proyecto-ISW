@@ -6978,13 +6978,17 @@ function initTimelineFeature() {
             popover.style.left = '';
             popover.style.top = '';
             popover.style.width = '';
+            popover.style.maxWidth = '';
             return;
         }
         const mapArea = document.querySelector('.main-map-area');
         const boundsRect = mapArea ? mapArea.getBoundingClientRect() : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight, width: window.innerWidth };
-        const minW = 330;
-        const maxW = Math.min(780, Math.max(minW, Math.round(boundsRect.width - 36)));
+        const availRight = Math.max(240, Math.round(boundsRect.width - 82));
+        const hasMoved = (timelineState.posX !== null && timelineState.posY !== null);
+        const maxW = Math.min(780, hasMoved ? Math.max(264, Math.round(boundsRect.width - 36)) : availRight);
+        const minW = Math.min(330, maxW);
 
+        popover.style.maxWidth = `${maxW}px`;
         if (timelineState.width !== null) {
             timelineState.width = Math.max(minW, Math.min(maxW, Math.round(timelineState.width)));
             popover.style.width = `${timelineState.width}px`;
@@ -6992,7 +6996,6 @@ function initTimelineFeature() {
             popover.style.width = '';
         }
 
-        const hasMoved = (timelineState.posX !== null && timelineState.posY !== null);
         popover.classList.toggle('is-moved', hasMoved);
         if (hasMoved) {
             const boxRect = popover.getBoundingClientRect();
@@ -7262,6 +7265,19 @@ function initTimelineFeature() {
             const isOpen = !modeMenu.classList.contains('hidden');
             modeMenu.classList.toggle('hidden', isOpen);
             modeTrigger.setAttribute('aria-expanded', !isOpen ? 'true' : 'false');
+            if (!isOpen) {
+                modeMenu.classList.remove('align-right');
+                const trigRect = modeTrigger.getBoundingClientRect();
+                const menuWidth = modeMenu.offsetWidth || 200;
+                const popRect = popover.getBoundingClientRect();
+                const rightLimit = Math.min(popRect.right, window.innerWidth - 12);
+                const leftLimit = Math.max(popRect.left, 12);
+                const overflowsRight = trigRect.left + menuWidth > rightLimit;
+                const fitsAlignedRight = trigRect.right - menuWidth >= leftLimit;
+                if (overflowsRight && fitsAlignedRight) {
+                    modeMenu.classList.add('align-right');
+                }
+            }
         });
 
         modeMenu.querySelectorAll('.timeline-mode-option').forEach(opt => {
@@ -7323,6 +7339,21 @@ function initTimelineFeature() {
             }, 500);
         });
     }
+
+    const mapAreaNode = document.querySelector('.main-map-area');
+    if (mapAreaNode && typeof ResizeObserver === 'function') {
+        const ro = new ResizeObserver(() => {
+            if (!popover.classList.contains('hidden')) {
+                clampTimelineBoxToViewport();
+            }
+        });
+        ro.observe(mapAreaNode);
+    }
+    window.addEventListener('resize', () => {
+        if (!popover.classList.contains('hidden')) {
+            clampTimelineBoxToViewport();
+        }
+    });
 }
 
 /* Arranque de la Aplicación */
