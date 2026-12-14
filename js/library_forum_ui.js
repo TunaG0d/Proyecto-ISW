@@ -21,6 +21,7 @@
     let libFilterCat = 'all';
     let libQuery = '';
     let libShowUploadForm = false;
+    let libFetchSeq = 0;
 
     let forumFilterCat = 'all';
     let forumSort = 'recent'; // 'recent' | 'popular' | 'pinned'
@@ -30,6 +31,7 @@
     let forumDraftSeed = null;
     let activeThreadId = null;
     let forumShowNewThread = false;
+    let forumFetchSeq = 0;
     const GUEST_PINS_KEY = 'atlas_guest_pinned_threads_v1';
 
     function getGuestPinnedThreadIds() {
@@ -98,10 +100,11 @@
     // Biblioteca de Investigaciones
     // =========================================================================
 
-    window.loadLibraryWorkspace = async function () {
+    window.loadLibraryWorkspace = async function ({ resultsOnly = false } = {}) {
         const root = document.getElementById('library-workspace-root');
         if (!root) return;
 
+        const reqSeq = ++libFetchSeq;
         const user = getUser();
         const staff = isStaff();
         const params = new URLSearchParams();
@@ -114,6 +117,7 @@
         if (libQuery.trim()) params.set('q', libQuery.trim());
 
         const res = await window.apiRequest(`/api/library?${params.toString()}`);
+        if (reqSeq !== libFetchSeq) return;
         const items = (res && res.success && Array.isArray(res.items)) ? res.items : [];
 
         const statusTabsHtml = staff ? `
@@ -196,6 +200,18 @@
                 ${items.map(item => renderLibraryCardHtml(item, user, staff)).join('')}
                </div>`;
 
+        // Al escribir en el buscador solo se actualiza la grilla de tarjetas para no destruir el input ni perder el foco
+        const existingResults = document.getElementById('lib-results-container');
+        if (resultsOnly && existingResults) {
+            existingResults.innerHTML = cardsHtml;
+            if (window.lucide) lucide.createIcons();
+            return;
+        }
+
+        const wasSearchFocused = Boolean(document.activeElement && document.activeElement.id === 'lib-search-input');
+        const selStart = wasSearchFocused ? document.activeElement.selectionStart : null;
+        const selEnd = wasSearchFocused ? document.activeElement.selectionEnd : null;
+
         root.innerHTML = `
             <div class="ws-header-row">
                 <div>
@@ -220,10 +236,19 @@
             </div>
 
             ${uploadFormHtml}
-            ${cardsHtml}
+            <div id="lib-results-container">${cardsHtml}</div>
         `;
 
         bindLibraryEvents();
+        if (wasSearchFocused) {
+            const restoredInput = document.getElementById('lib-search-input');
+            if (restoredInput) {
+                restoredInput.focus();
+                if (typeof selStart === 'number' && typeof selEnd === 'number') {
+                    try { restoredInput.setSelectionRange(selStart, selEnd); } catch (_err) { }
+                }
+            }
+        }
         if (window.lucide) lucide.createIcons();
     };
 
@@ -308,7 +333,7 @@
             searchEl.addEventListener('input', () => {
                 libQuery = searchEl.value;
                 clearTimeout(timer);
-                timer = setTimeout(() => window.loadLibraryWorkspace(), 240);
+                timer = setTimeout(() => window.loadLibraryWorkspace({ resultsOnly: true }), 240);
             });
         }
 
@@ -392,7 +417,7 @@
     // Foro de Discusión Académico
     // =========================================================================
 
-    window.loadForumWorkspace = async function () {
+    window.loadForumWorkspace = async function ({ resultsOnly = false } = {}) {
         const root = document.getElementById('forum-workspace-root');
         if (!root) return;
 
@@ -401,6 +426,7 @@
             return;
         }
 
+        const reqSeq = ++forumFetchSeq;
         const user = getUser();
         const staff = isStaff();
         const params = new URLSearchParams();
@@ -411,6 +437,7 @@
         if (staff) params.set('includeHidden', '1');
 
         const res = await window.apiRequest(`/api/forum/threads?${params.toString()}`);
+        if (reqSeq !== forumFetchSeq) return;
         let threads = (res && res.success && Array.isArray(res.threads)) ? res.threads : [];
         threads = threads.map(t => ({ ...t, effectivePinned: resolveEffectiveUserPinned(t, user) }));
         if (forumSort === 'pinned') {
@@ -511,6 +538,18 @@
                 `).join('')}
                </div>`;
 
+        // Al buscar en el foro solo se reemplaza la lista de hilos para mantener intacto el cursor del input
+        const existingForumResults = document.getElementById('forum-results-container');
+        if (resultsOnly && existingForumResults) {
+            existingForumResults.innerHTML = listHtml;
+            if (window.lucide) lucide.createIcons();
+            return;
+        }
+
+        const wasSearchFocused = Boolean(document.activeElement && document.activeElement.id === 'forum-search-input');
+        const selStart = wasSearchFocused ? document.activeElement.selectionStart : null;
+        const selEnd = wasSearchFocused ? document.activeElement.selectionEnd : null;
+
         root.innerHTML = `
             <div class="ws-header-row">
                 <div>
@@ -538,10 +577,19 @@
 
             ${songFilterChipHtml}
             ${newFormHtml}
-            ${listHtml}
+            <div id="forum-results-container">${listHtml}</div>
         `;
 
         bindForumListEvents();
+        if (wasSearchFocused) {
+            const restoredInput = document.getElementById('forum-search-input');
+            if (restoredInput) {
+                restoredInput.focus();
+                if (typeof selStart === 'number' && typeof selEnd === 'number') {
+                    try { restoredInput.setSelectionRange(selStart, selEnd); } catch (_err) { }
+                }
+            }
+        }
         if (window.lucide) lucide.createIcons();
     };
 
@@ -690,7 +738,7 @@
             searchEl.addEventListener('input', () => {
                 forumQuery = searchEl.value;
                 clearTimeout(timer);
-                timer = setTimeout(() => window.loadForumWorkspace(), 240);
+                timer = setTimeout(() => window.loadForumWorkspace({ resultsOnly: true }), 240);
             });
         }
 
